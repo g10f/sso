@@ -164,14 +164,14 @@ def random_hex(length=20):
 def get_qrcode_data_url(key, username, issuer):
     # Get data for qrcode
     from qrcode.image.pil import PilImage
+    # pyotp >= 2.12 refuses image=None and accepts only an https URL, so the image is added only with https
+    extra_uri_parameters = {}
     if settings.SSO_USE_HTTPS:
         base_uri = get_base_url()
-        image = base_uri + static("root/apple-touch-icon.png")
-    else:
-        image = None
+        extra_uri_parameters['image'] = base_uri + static("root/apple-touch-icon.png")
 
     otpauth_url = pyotp.TOTP(key, digits=totp_digits()).provisioning_uri(
-        name=username, issuer_name=issuer, image=image)
+        name=username, issuer_name=issuer, **extra_uri_parameters)
 
     # Make and return QR code
     img = qrcode.make(otpauth_url, image_factory=PilImage, box_size=3)

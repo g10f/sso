@@ -356,7 +356,8 @@ class TOTPDevice(Device):
             token = int(token)
             # fill up with leading zeros
             token = str(token).zfill(self.digits)
-        except TypeError:
+        except (TypeError, ValueError):
+            # None or not a number (the form field checks only the length): no match instead of an HTTP 500
             verified = False
         else:
             b32key = b32encode(self.bin_key).decode()
