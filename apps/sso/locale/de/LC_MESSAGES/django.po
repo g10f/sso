@@ -120,6 +120,10 @@ msgstr "Neue Organisation"
 msgid "Application"
 msgstr "Anwendung"
 
+#: sso/accounts/templates/accounts/application_detail.html
+msgid "Application ID"
+msgstr "Anwendungs-ID"
+
 msgid "Edit details"
 msgstr "Details bearbeiten"
 

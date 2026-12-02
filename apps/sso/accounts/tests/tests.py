@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from django.test import TestCase, override_settings
 from django.utils.timezone import now
-from sso.accounts.models import OrganisationChange
+from sso.accounts.models import Application, OrganisationChange
 from sso.organisations.models import Organisation, OrganisationCountry
 from sso.test.client import SSOClient
 
@@ -41,6 +41,16 @@ class AccountsTest(TestCase):
         filters_cache_key = response.context['filters_cache_key']
         self.assertIsInstance(filters_cache_key, str)
         self.assertEqual(json.loads(filters_cache_key)['q'], 'admin')
+
+    def test_application_detail_shows_app_id(self):
+        # the app id is shown in the same notation as in the API (hex, without dashes)
+        result = self.client.login(username='GlobalAdmin', password='secret007')
+        self.assertEqual(result, True)
+
+        application = Application.objects.first()
+        response = self.client.get(reverse('accounts:application_detail', kwargs={'uuid': application.uuid.hex}))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, f'<code class="user-select-all">{application.uuid.hex}</code>', html=True)
 
     def test_app_admin_update_user(self):
         result = self.client.login(username='ApplicationAdmin', password='gsf')

@@ -21,6 +21,10 @@
     <div class="col-8">{{ object.title }}</div>
   </div>
   <div class="row">
+    <div class="col-4">{% translate 'Application ID' %}:</div>
+    <div class="col-8"><code class="user-select-all">{{ object.uuid.hex }}</code></div>
+  </div>
+  <div class="row">
     <div class="col-4">{% translate 'Url' %}:</div>
     <div class="col-8"><a href="{{ object.url }}">{{ object.url }}</a></div>
   </div>
