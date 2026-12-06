@@ -388,6 +388,22 @@ def authorize(request):
         return HttpResponseRedirect(e.in_uri(reverse('oauth2:oauth2_error')))
 
 
+def _active_client(client_id):
+    try:
+        return Client.objects.get(uuid=client_id, is_active=True)
+    except (Client.DoesNotExist, TypeError, ValueError, ValidationError):
+        return None
+
+
+def _add_device_grant_cors(request, response, client=None):
+    # public clients, no cookies and no client secret, so every origin is allowed.
+    # gated on the per-client device_authorization_grant opt-in: a packaged TV app
+    # (Tizen) sends Origin: file://, which is not https and never a redirect_uri
+    if client is not None and client.device_authorization_grant:
+        add_cors_header(request.META.get('HTTP_ORIGIN'), None, response, public_cors=True)
+    return response
+
+
 @reject_nul_bytes
 def token(request):
     uri, http_method, body, headers = extract_params(request)
@@ -397,6 +413,15 @@ def token(request):
 
     for k, v in headers.items():
         response[k] = v
+
+    # oauthlib's CORS headers are only set on a successful token response, only for
+    # https origins that match a redirect_uri. device_code polling is a public client
+    # with no redirect_uri, and authorization_pending / slow_down are 400s.
+    # The client is taken from the client_id in the form body only: device grant clients are public
+    # (no secret), so a client that authenticates with HTTP Basic instead gets no CORS header.
+    if (settings.SSO_DEVICE_AUTHORIZATION_GRANT
+            and request.POST.get('grant_type') == DEVICE_CODE_GRANT_TYPE):
+        _add_device_grant_cors(request, response, _active_client(request.POST.get('client_id')))
 
     return response
 
@@ -423,9 +448,6 @@ def device_authorization_grant_required(view_func):
     return wrapper
 
 
-@device_authorization_grant_required
-@revision_exempt
-@csrf_exempt
 def device_authorization(request):
     """
     RFC 8628 device_authorization endpoint. oauthlib's DeviceAuthorizationEndpoint
@@ -436,12 +458,16 @@ def device_authorization(request):
     """
     uri, http_method, body, headers = extract_params(request)
     oauth_request = Request(uri, http_method=http_method, body=body, headers=headers)
+    client = None
     try:
         resp_headers, data, status = device_authorization_endpoint.create_device_authorization_response(
             uri, http_method=http_method, body=body, headers=headers)
     except oauth2.OAuth2Error as e:
-        # e.g. FatalClientError from OIDCRequestValidator._get_client for an unknown client_id
-        return HttpResponse(content=e.json, status=e.status_code, content_type='application/json')
+        # e.g. FatalClientError from OIDCRequestValidator._get_client for an unknown client_id, or
+        # InvalidScopeError, which oauthlib checks itself since 4.0. A known client with the device grant
+        # gets the CORS header, so a browser-engine client can read why it was rejected.
+        response = HttpResponse(content=e.json, status=e.status_code, content_type='application/json')
+        return _add_device_grant_cors(request, response, _active_client(oauth_request.client_id))
 
     if status == 200:
         try:
@@ -453,7 +479,9 @@ def device_authorization(request):
         if not oidc_request_validator.validate_grant_type(
                 oauth_request.client_id, DEVICE_CODE_GRANT_TYPE, client, oauth_request):
             error = oauth2.UnauthorizedClientError(request=oauth_request)
-            return HttpResponse(content=error.json, status=error.status_code, content_type='application/json')
+            return _add_device_grant_cors(
+                request, HttpResponse(content=error.json, status=error.status_code, content_type='application/json'),
+                client)
 
         DeviceCode.objects.create(
             client=client,
@@ -467,7 +495,20 @@ def device_authorization(request):
     response = HttpResponse(content=json.dumps(data), status=status, content_type='application/json')
     for k, v in resp_headers.items():
         response[k] = v
-    return response
+    return _add_device_grant_cors(request, response, client)
+
+
+class DeviceAuthorizationView(PreflightMixin, View):
+    http_method_names = ['post', 'options']
+
+    @method_decorator(device_authorization_grant_required)
+    @method_decorator(revision_exempt)
+    @method_decorator(csrf_exempt)
+    def dispatch(self, request, *args, **kwargs):
+        return super().dispatch(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return device_authorization(request)
 
 
 @reject_nul_bytes
