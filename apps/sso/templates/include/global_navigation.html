@@ -4,10 +4,11 @@
     <a class="navbar-brand" href="{% url 'home' %}">
       {% block brand %}
         <svg xmlns="http://www.w3.org/2000/svg" width="40" height="32" fill="currentColor" class="brand-logo" viewBox="0 0 100 100" aria-hidden="true">
-          {# Prompt sign ">" cut out of a filled circle, so the logo takes the text colour of the navbar. #}
+          {# Prompt sign ">_" cut out of a filled circle, so the logo takes the text colour of the navbar. #}
           <mask id="brand-logo-cut">
             <rect width="100" height="100" fill="white"/>
-            <polyline points="39,23 57,50 39,77" fill="none" stroke="black" stroke-width="12" stroke-miterlimit="10"/>
+            <polyline points="35,23 53,50 35,77" fill="none" stroke="black" stroke-width="12" stroke-miterlimit="10"/>
+            <line x1="56" y1="74" x2="70" y2="74" stroke="black" stroke-width="12"/>
           </mask>
           <circle cx="50" cy="50" r="47" mask="url(#brand-logo-cut)"/>
         </svg>
