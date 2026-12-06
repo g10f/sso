@@ -127,6 +127,16 @@ CELERY_WORKER_SEND_TASK_EVENTS = False  # Will not create celeryev.* queues
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
+# RabbitMQ type of the task queue. Classic queues are not replicated since RabbitMQ 4.0, so a broker cluster
+# that has to survive a node failure needs "quorum". The broker refuses a declaration with another type than
+# the existing queue and exchange, so switching means recreating the "celery" queue and exchange.
+CELERY_TASK_DEFAULT_QUEUE_TYPE = os.getenv('CELERY_TASK_DEFAULT_QUEUE_TYPE', 'classic')
+# publisher confirms, required by Celery for quorum queues
+CELERY_BROKER_TRANSPORT_OPTIONS = {'confirm_publish': True} if CELERY_TASK_DEFAULT_QUEUE_TYPE == 'quorum' else {}
+# Countdown/ETA tasks (e.g. delayed emails) on quorum queues go through native delayed delivery, which needs a
+# topic exchange. With a direct exchange the worker holds them until they are due, and as quorum queues allow
+# no global QoS, a few of them use up the prefetch and block every other task.
+CELERY_TASK_DEFAULT_EXCHANGE_TYPE = 'topic' if CELERY_TASK_DEFAULT_QUEUE_TYPE == 'quorum' else 'direct'
 
 ANALYTICS = {'ANALYTICS_CODE': os.getenv('ANALYTICS_CODE', '')}
 

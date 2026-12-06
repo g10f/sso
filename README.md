@@ -206,6 +206,7 @@ loaded if present and can override anything.
 | `CACHES_LOCATION` | `None` | Memcached location(s), comma-separated |
 | `CELERY_BROKER_URL` | `None` | Celery broker URL |
 | `CELERY_BROKER_USE_SSL` | `True` | Use SSL for the Celery broker |
+| `CELERY_TASK_DEFAULT_QUEUE_TYPE` | `classic` | RabbitMQ type of the task queue: `classic` or `quorum` (replicated; also turns on publisher confirms and a topic exchange) |
 | `DATA_UPLOAD_MAX_MEMORY_SIZE` | `2621440` | Max upload size in bytes (2.5 MB) |
 
 ### E-mail
