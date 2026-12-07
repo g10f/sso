@@ -10,6 +10,12 @@ asgiref==3.13.0
     # via django
 billiard==4.3.2
     # via celery
+boto3==1.44.19
+    # via django-storages
+botocore==1.44.19
+    # via
+    #   boto3
+    #   s3transfer
 celery==5.7.0
     # via -r requirements/base.in
 certifi==2026.10.23
@@ -41,6 +47,7 @@ django==5.2.20
     #   django-ipware
     #   django-recaptcha
     #   django-reversion
+    #   django-storages
 django-formtools==2.7
     # via -r requirements/base.in
 django-ipware==8.0.0
@@ -48,6 +55,8 @@ django-ipware==8.0.0
 django-recaptcha==4.1.0
     # via -r requirements/base.in
 django-reversion==6.5.2
+    # via -r requirements/base.in
+django-storages==1.14.6
     # via -r requirements/base.in
 fido2==2.2.1
     # via -r requirements/base.in
@@ -59,6 +68,10 @@ gunicorn==27.0.1
     # via -r requirements/base.in
 idna==3.20
     # via requests
+jmespath==1.1.0
+    # via
+    #   boto3
+    #   botocore
 kombu==5.7.0
     # via
     #   -r requirements/base.in
@@ -88,7 +101,9 @@ pymemcache==4.0.0
 pyotp==2.12.4
     # via -r requirements/base.in
 python-dateutil==2.9.0.post0
-    # via celery
+    # via
+    #   botocore
+    #   celery
 python-ipware==4.1.1
     # via django-ipware
 pytz==2026.6
@@ -97,6 +112,8 @@ qrcode==8.2
     # via -r requirements/base.in
 requests==2.34.2
     # via -r requirements/base.in
+s3transfer==0.19.3
+    # via boto3
 six==1.17.0
     # via python-dateutil
 sorl-thumbnail==13.5.0
@@ -110,7 +127,9 @@ typing-extensions==4.16.0
 tzlocal==5.4.5
     # via celery
 urllib3==2.8.0
-    # via requests
+    # via
+    #   botocore
+    #   requests
 vine==5.1.0
     # via
     #   amqp

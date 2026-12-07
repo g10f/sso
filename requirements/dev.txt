@@ -24,6 +24,15 @@ billiard==4.3.2
     #   celery
 blinker==1.9.0
     # via flask
+boto3==1.44.19
+    # via
+    #   -c requirements/base.txt
+    #   django-storages
+botocore==1.44.19
+    # via
+    #   -c requirements/base.txt
+    #   boto3
+    #   s3transfer
 brotli==1.2.1
     # via geventhttpclient
 build==1.6.1
@@ -87,6 +96,7 @@ django==5.2.20
     #   django-ipware
     #   django-recaptcha
     #   django-reversion
+    #   django-storages
 django-extensions==4.1
     # via -r requirements/dev.in
 django-formtools==2.7
@@ -102,6 +112,10 @@ django-recaptcha==4.1.0
     #   -c requirements/base.txt
     #   -r requirements/base.in
 django-reversion==6.5.2
+    # via
+    #   -c requirements/base.txt
+    #   -r requirements/base.in
+django-storages==1.14.6
     # via
     #   -c requirements/base.txt
     #   -r requirements/base.in
@@ -151,6 +165,11 @@ itsdangerous==2.2.0
     # via flask
 jinja2==3.1.6
     # via flask
+jmespath==1.1.0
+    # via
+    #   -c requirements/base.txt
+    #   boto3
+    #   botocore
 kombu==5.7.0
     # via
     #   -c requirements/base.txt
@@ -245,6 +264,7 @@ pytest==9.1.1
 python-dateutil==2.9.0.post0
     # via
     #   -c requirements/base.txt
+    #   botocore
     #   celery
 python-engineio==4.14.0
     # via
@@ -275,6 +295,10 @@ requests==2.34.2
     #   requests-oauthlib
 requests-oauthlib==2.0.0
     # via -r requirements/dev.in
+s3transfer==0.19.3
+    # via
+    #   -c requirements/base.txt
+    #   boto3
 selenium==4.54.0
     # via -r requirements/dev.in
 simple-websocket==1.1.0
@@ -316,6 +340,7 @@ uritemplate==4.2.0
 urllib3==2.8.0
     # via
     #   -c requirements/base.txt
+    #   botocore
     #   locust
     #   requests
     #   selenium
