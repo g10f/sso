@@ -3,15 +3,32 @@
   <div class="{{ containerclass }}">
     <a class="navbar-brand" href="{% url 'home' %}">
       {% block brand %}
-        <svg xmlns="http://www.w3.org/2000/svg" width="40" height="32" fill="currentColor" class="brand-logo" viewBox="0 0 100 100" aria-hidden="true">
-          {# Prompt sign ">" cut out of a filled circle, so the logo takes the text colour of the navbar. #}
-          <mask id="brand-logo-cut">
-            <rect width="100" height="100" fill="white"/>
-            <polyline points="39,23 57,50 39,77" fill="none" stroke="black" stroke-width="12" stroke-miterlimit="10"/>
-          </mask>
-          <circle cx="50" cy="50" r="47" mask="url(#brand-logo-cut)"/>
-        </svg>
-        {{ brand }}{% endblock %}
+        {% comment %}
+          The brand g10f (the default of SSO_BRAND) has a logo with the name in it; other brands get the prompt
+          sign followed by their name as text.
+        {% endcomment %}
+        {% if brand == 'g10f' %}
+          <svg xmlns="http://www.w3.org/2000/svg" width="97" height="32" fill="currentColor" class="brand-logo" viewBox="0 0 303.1 100" role="img" aria-label="g10f">
+            {# The g10f logo: the prompt sign and "g10f" in JetBrains Mono Bold as outlines, so it needs no web font. #}
+            <mask id="brand-logo-cut">
+              <rect width="100" height="100" fill="white"/>
+              <polyline points="39,23 57,50 39,77" fill="none" stroke="black" stroke-width="12" stroke-miterlimit="10"/>
+            </mask>
+            <circle cx="50" cy="50" r="47" mask="url(#brand-logo-cut)"/>
+            <path d="M125.4 93.6V85.28H137.8Q141.32 85.28 143.24 83.4Q145.16 81.52 145.16 78.32V75.68L145.32 68.8Q143.96 72.48 140.96 74.52Q137.96 76.56 133.64 76.56Q126.92 76.56 122.96 72.04Q119 67.52 119 59.76V51.2Q119 43.52 122.96 38.96Q126.92 34.4 133.64 34.4Q137.96 34.4 140.96 36.44Q143.96 38.48 145.32 42.24V35.2H155.08V78.56Q155.08 85.52 150.48 89.56Q145.88 93.6 137.96 93.6ZM137 68Q140.84 68 142.96 65.72Q145.08 63.44 145.08 59.36V51.68Q145.08 47.6 142.96 45.32Q140.84 43.04 137 43.04Q133.16 43.04 131.08 45.24Q129 47.44 129 51.36V59.68Q129 63.6 131.08 65.8Q133.16 68 137 68ZM167.96 79.2V70.16H183.16V30.48L167.88 41.68V30.48L181.32 20.8H193.16V70.16H205.4V79.2ZM233.24 80Q227.56 80 223.4 77.84Q219.24 75.68 216.96 71.76Q214.68 67.84 214.68 62.56V37.44Q214.68 32.16 216.96 28.24Q219.24 24.32 223.4 22.16Q227.56 20 233.24 20Q238.92 20 243.08 22.16Q247.24 24.32 249.52 28.24Q251.8 32.16 251.8 37.44V62.56Q251.8 67.84 249.52 71.76Q247.24 75.68 243.08 77.84Q238.92 80 233.24 80ZM233.24 71.36Q237.4 71.36 239.88 68.96Q242.36 66.56 242.36 62.56V37.44Q242.36 33.44 239.92 31.04Q237.48 28.64 233.24 28.64Q229 28.64 226.56 31.04Q224.12 33.44 224.12 37.44V62.56Q224.12 66.56 226.6 68.96Q229.08 71.36 233.24 71.36ZM233.24 54.8Q230.84 54.8 229.4 53.48Q227.96 52.16 227.96 49.76Q227.96 47.36 229.4 46.12Q230.84 44.88 233.24 44.88Q235.64 44.88 237.08 46.12Q238.52 47.36 238.52 49.76Q238.52 52.16 237.08 53.48Q235.64 54.8 233.24 54.8ZM273.24 79.2V50.24H261.16V41.2H273.24V33.44Q273.24 27.68 277.08 24.24Q280.92 20.8 287.24 20.8H300.12V29.6H287.48Q285.56 29.6 284.4 30.68Q283.24 31.76 283.24 33.6V41.2H300.12V50.24H283.24V79.2Z"/>
+          </svg>
+        {% else %}
+          <svg xmlns="http://www.w3.org/2000/svg" width="40" height="32" fill="currentColor" class="brand-logo" viewBox="0 0 100 100" aria-hidden="true">
+            {# Prompt sign ">" cut out of a filled circle, so the logo takes the text colour of the navbar. #}
+            <mask id="brand-logo-cut">
+              <rect width="100" height="100" fill="white"/>
+              <polyline points="39,23 57,50 39,77" fill="none" stroke="black" stroke-width="12" stroke-miterlimit="10"/>
+            </mask>
+            <circle cx="50" cy="50" r="47" mask="url(#brand-logo-cut)"/>
+          </svg>
+          {{ brand }}
+        {% endif %}
+      {% endblock %}
     </a>
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse"
             aria-expanded="false" aria-label="Toggle navigation">
