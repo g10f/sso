@@ -22,7 +22,9 @@ def send_user_request_extended_access(admins,
                                       message,
                                       email_template_name='access_requests/email/access_request_email.txt',
                                       subject_template_name='access_requests/email/access_request_email_subject.txt',
-                                      apply_async=False):
+                                      apply_async=None):
+    # apply_async=None follows SSO_ASYNC_EMAILS: with celery a refused admin address fails in the worker, not in the
+    # request of the user
     recipients = [force_str(admin.primary_email()) for admin in admins]
     if len(recipients) > 0:
         domain = settings.SSO_DOMAIN

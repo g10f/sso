@@ -1,4 +1,5 @@
 import logging
+from smtplib import SMTPException
 
 from django.conf import settings
 from django.contrib import messages
@@ -237,7 +238,13 @@ class AccountExtendAccessView(UpdateView):
             admins = get_user_admins(sender=self.__class__, organisations=organisations)
             form.instance.comment = get_comment(admins)
             response = super().form_valid(form)
-            send_user_request_extended_access(admins, form.instance, form.instance.message)
+            try:
+                send_user_request_extended_access(admins, form.instance, form.instance.message)
+            except (SMTPException, OSError):
+                # The request is saved and the admins see it in their list. A mail server that refuses an admin's
+                # address must not turn it into a 500 for the user, which would also roll back the saved request.
+                logger.exception("The mail about the access request %s could not be sent to the admins.",
+                                 form.instance.pk)
             user_access_request.send_robust(sender=self.__class__, access_request=form.instance)
         else:
             response = super().form_valid(form)
