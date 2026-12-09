@@ -57,6 +57,8 @@ class CredentialsSafeExceptionReporterTest(SimpleTestCase):
                          '/cb/?state=s&code=********************&session_state=x')
         self.assertEqual(remove_credentials('a=1&access_token=t'), 'a=1&access_token=********************')
         self.assertEqual(remove_credentials('status_code=500&postcode=12345'), 'status_code=500&postcode=12345')
+        self.assertEqual(remove_credentials('failed with refresh_token=RT123 and code=C1'),
+                         'failed with refresh_token=******************** and code=********************')
 
     def test_error_mail_text_contains_no_secrets(self):
         text = self.error_mail_text(ValueError(f'cannot connect to {BROKER_URL_WITH_PASSWORD}'))

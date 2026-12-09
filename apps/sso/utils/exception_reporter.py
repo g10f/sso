@@ -32,8 +32,9 @@ SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # 'a.a.a.a...' can't make the search slow: every start position is checked only once with a short scheme.
 URL_CREDENTIALS = re.compile(r'(?<![a-z0-9+.-])(?P<scheme>[a-z][a-z0-9+.-]{0,30}://)[^/\s@]+@', re.IGNORECASE)
 
-# a name=value pair in a query string or form body: starts at the beginning or after ? & ;
-QUERY_PARAMETER = re.compile(r'(?P<start>^|[?&;])(?P<name>[^=&;?#\s]{1,100})=(?P<value>[^&;#\s]*)')
+# a name=value pair in a query string or form body, or in a sentence like "... with refresh_token=abc":
+# starts at the beginning, after ? & ; or after white space
+QUERY_PARAMETER = re.compile(r'(?P<start>^|[?&;\s])(?P<name>[^=&;?#\s]{1,100})=(?P<value>[^&;#\s]*)')
 
 # Secret names of parameters next to Django's hidden_settings (API, AUTH, TOKEN, KEY, SECRET, PASS, SIGNATURE,
 # HTTP_COOKIE as parts of a name): code, code_verifier, code_challenge, otp, assertion (also with a suffix) and the
