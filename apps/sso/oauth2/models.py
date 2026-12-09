@@ -277,6 +277,9 @@ class Client(AbstractBaseModel):
         # check if user is admin of the app
         if user.is_global_app_admin:
             return True
+        elif self.application is None:
+            # a client without application has no app admins
+            return False
         else:
             return user.pk in self.application.applicationadmin_set.all().values_list('admin__pk', flat=True)
 
