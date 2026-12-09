@@ -2,6 +2,7 @@ import logging
 from calendar import timegm
 from functools import wraps
 
+from PIL import UnidentifiedImageError
 from oauthlib.oauth2 import OAuth2Error
 
 from django.core.exceptions import PermissionDenied, ObjectDoesNotExist, ValidationError
@@ -51,7 +52,8 @@ def catch_errors(view_func):
             logger.warning('ObjectDoesNotExist caught while processing request, %s.' % e)
             return HttpApiErrorResponse(error='not_found', error_description=force_str(e), request=request,
                                         status_code=404)
-        except (ValueError, ValidationError, AttributeError) as e:
+        except (ValueError, ValidationError, AttributeError, UnidentifiedImageError) as e:
+            # UnidentifiedImageError: an uploaded picture that is no image is a bad request, not a server error
             logger.warning('Error caught while processing request, %s.' % e)
             return HttpApiErrorResponse(error='bad_request', error_description=force_str(e), request=request,
                                         status_code=400)

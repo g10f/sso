@@ -152,6 +152,10 @@ ADMINS = (
 )
 MANAGERS = ADMINS
 
+# keep passwords in URLs (CELERY_BROKER_URL), client secrets, codes and tokens out of the error mails
+DEFAULT_EXCEPTION_REPORTER = 'sso.utils.exception_reporter.CredentialsSafeExceptionReporter'
+DEFAULT_EXCEPTION_REPORTER_FILTER = 'sso.utils.exception_reporter.CredentialsSafeExceptionReporterFilter'
+
 CENTER_TYPE_CHOICES = (
     ('g', pgettext_lazy('Organisation Type', 'Group')),
 )
@@ -172,6 +176,9 @@ if os.getenv("DATABASE_CONN_POOL", 'False').lower() in ('true', '1', 't'):
 else:
     # CONN_MAX_AGE can only be used without connection pooling
     DATABASES['default']['CONN_MAX_AGE'] = int(os.getenv('DATABASE_CONN_MAX_AGE', '60'))
+    # A kept connection dies when CloudNativePG switches the primary (nightly node updates). Without the check the
+    # next request on it fails with a 500; with it Django opens a new connection instead.
+    DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 
 if os.getenv('CACHES_LOCATION') is not None:
     CACHES = {
