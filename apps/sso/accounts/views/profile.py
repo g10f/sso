@@ -11,7 +11,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Q
 from django.forms.models import inlineformset_factory
 from django.http import HttpResponseRedirect
-from django.shortcuts import render, redirect, resolve_url
+from django.shortcuts import render, redirect, resolve_url, get_object_or_404
 from django.template.loader import render_to_string
 from django.template.response import TemplateResponse
 from django.urls import reverse, reverse_lazy
@@ -128,14 +128,15 @@ def emails(request):
 
     user = request.user
     if request.method == 'POST':
+        # every lookup is limited to the addresses of the logged-in user: the ids come from the form
         if 'send_confirmation' in request.POST:
-            user_email = UserEmail.objects.get(id=request.POST['send_confirmation'])
+            user_email = get_object_or_404(UserEmail, id=request.POST['send_confirmation'], user=user)
             send_useremail_confirmation(user_email, request)
             messages.success(request, _('Confirmation email was sent to \"%(email)s\".') % {'email': user_email})
             return redirect(post_change_redirect)
         elif 'delete' in request.POST:
             try:
-                user_email = UserEmail.objects.get(id=request.POST['delete'])
+                user_email = UserEmail.objects.get(id=request.POST['delete'], user=user)
                 is_primary = user_email.primary
                 user_email.delete()
                 if is_primary:
@@ -149,7 +150,7 @@ def emails(request):
                 pass
             return redirect(post_change_redirect)
         elif 'set_primary' in request.POST:
-            user_email = UserEmail.objects.get(id=request.POST['set_primary'])
+            user_email = get_object_or_404(UserEmail, id=request.POST['set_primary'], user=user)
             user_email.primary = True
             user_email.save()
             UserEmail.objects.filter(user=user_email.user, primary=True).exclude(pk=user_email.pk).update(primary=False)
@@ -344,7 +345,13 @@ class PasswordCreateConfirmView(auth_views.PasswordResetConfirmView):
         user = form.save()
         del self.request.session[INTERNAL_RESET_SESSION_TOKEN]
         if settings.SSO_POST_RESET_LOGIN:
-            # user has no two factor authentication, because the password was just created
+            # The link of a password reset mail works here as well (same token), so the user may have two factor
+            # authentication: then the login needs the second factor, as in PasswordResetConfirmView.
+            device = is_otp_login(user, is_two_factor_required=False)
+            if device:
+                return HttpResponseRedirect(get_token_url(user.id, expiry=0, redirect_url=self.get_success_url(),
+                                                          backend=self.post_reset_login_backend, display=None,
+                                                          device_id=device.get_device_id()))
             auth_login(self.request, user, self.post_reset_login_backend)
         return super(auth_views.PasswordResetConfirmView, self).form_valid(form)
 

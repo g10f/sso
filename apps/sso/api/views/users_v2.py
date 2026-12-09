@@ -573,6 +573,8 @@ class VerifyEmailView(JsonDetailView):
 
 class GlobalNavigationView(UserDetailView):
     # TODO: result is cached for different languages
+    # read only: put and delete of UserDetailView would change the user
+    http_method_names = ['get', 'options']
     operations = {}
     permissions_tests = {
         'read': read_permission,

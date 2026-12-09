@@ -12,7 +12,7 @@ from oauthlib.common import urlencode, urlencoded, quote
 from oauthlib.oauth2.rfc6749.utils import scope_to_list
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth.decorators import permission_required, login_required
 from django.http import HttpResponseRedirect, HttpResponse, QueryDict
@@ -629,9 +629,12 @@ def device(request):
     })
 
 
-@permission_required("oauth2.change_client")
+@permission_required("oauth2.change_client", raise_exception=True)
 def client_details(request, object_id):
     client = get_object_or_404(Client, pk=object_id)
+    # change_client alone is held by every app admin: the client must belong to an application the user administers
+    if not client.has_access(request.user):
+        raise PermissionDenied("The user may not administer this client.")
     data = {
         "client_secret": client.client_secret,
         "application_id": client.application.uuid.hex if client.application else None,

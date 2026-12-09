@@ -152,7 +152,9 @@ class OrganisationChangeAcceptView(FormView):
     @method_decorator(admin_login_required)
     @method_decorator(permission_required('accounts.change_user'))
     def dispatch(self, request, *args, **kwargs):
-        self.organisationchange = get_object_or_404(OrganisationChange, pk=self.kwargs['pk'])
+        # only the changes the list shows to this admin, i.e. into an organisation the admin administers
+        administrable = request.user.filter_administrable_organisationchanges(OrganisationChange.objects.all())
+        self.organisationchange = get_object_or_404(administrable, pk=self.kwargs['pk'])
         return super().dispatch(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):

@@ -99,7 +99,11 @@ class PermissionMixin(object):
                                        (operation_name, self.request.user, reason))
             else:
                 return is_allowed
-        else:  # default is no permission
+        else:
+            # An operation without a permission test is not allowed. The callers that change data (put, delete,
+            # create) don't look at the return value, so returning False alone would let the operation through.
+            if raise_exception:
+                raise PermissionDenied("operation '%s' not allowed, no permission test" % operation_name)
             return False
 
     def get_operations(self):
