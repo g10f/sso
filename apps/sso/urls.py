@@ -50,7 +50,9 @@ if settings.DEBUG:
 
     # Serve static and media files from development server
     urlpatterns += staticfiles_urlpatterns()
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+    # With MEDIA_S3_BUCKET the media files are in the bucket, not in MEDIA_ROOT: the proxy in front of it serves them
+    if not settings.MEDIA_S3_BUCKET:
+        urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 if apps.is_installed('sso.access_requests'):
     urlpatterns += [

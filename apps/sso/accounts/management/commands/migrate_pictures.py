@@ -1,6 +1,6 @@
 import logging
 from base64 import b64encode
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import reversion
 from sorl.thumbnail import get_thumbnail
@@ -43,8 +43,8 @@ def migrate_pictures(maximum):
     key_salt = 'sso.forms.clean_base64_picture'
     index = 0
     for user in User.objects.filter(is_active=True).exclude(picture=''):
-        picture_path = Path(user.picture.path)
-        if len(picture_path.stem) < 9 and picture_path.is_file():
+        picture_path = PurePosixPath(user.picture.name)
+        if len(picture_path.stem) < 9 and user.picture.storage.exists(user.picture.name):
             with reversion.create_revision():
                 try:
                     thumbnail = get_thumbnail(user.picture, f"{User.PICTURE_WIDTH}x{User.PICTURE_HEIGHT}", crop="center", quality=100,

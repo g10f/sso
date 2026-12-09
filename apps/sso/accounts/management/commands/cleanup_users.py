@@ -1,5 +1,5 @@
 import logging
-from datetime import timedelta, datetime, timezone
+from datetime import timedelta
 from pathlib import Path
 
 import reversion
@@ -7,12 +7,14 @@ from django.contrib import admin
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
+from django.core.files.storage import FileSystemStorage, default_storage
 from django.core.management.base import BaseCommand
 from django.db.models.aggregates import Count
 from django.db.models.query_utils import Q
 from django.utils.timezone import now
 from sso.accounts.models import User, RoleProfile, UserManager, UserNote
 from sso.registration.models import RegistrationManager
+from sso.storage import walk_files
 
 logger = logging.getLogger(__name__)
 
@@ -98,17 +100,20 @@ def check_validation():
 
 
 def clean_pictures():
-    path = Path(settings.MEDIA_ROOT) / 'image'
-
     # remove pictures with no reference
     pictures = {str(u.picture) for u in User.objects.exclude(picture='').only('picture')}
-    file_names = {str(p.relative_to(settings.MEDIA_ROOT)) for p in path.rglob("*") if p.is_file() and
-                  now() - datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc) > timedelta(minutes=5)}
+    uploaded_before = now() - timedelta(minutes=5)
 
-    for f in file_names - pictures:
-        print(f)
-        (Path(settings.MEDIA_ROOT) / f).unlink()
+    for name, modified_time in walk_files(default_storage, 'image'):
+        if name not in pictures and modified_time < uploaded_before:
+            print(name)
+            default_storage.delete(name)
 
+    if isinstance(default_storage, FileSystemStorage):
+        remove_empty_directories(Path(default_storage.path('image')))
+
+
+def remove_empty_directories(path):
     # delete empty dirs
     empty_dirs = {d for d in path.rglob("*") if d.is_dir() and not len(list(d.iterdir()))}
     for d in empty_dirs:

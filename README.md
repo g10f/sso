@@ -257,6 +257,11 @@ loaded if present and can override anything.
 | `MEDIA_ROOT` | `../htdocs/media` | Uploaded media root |
 | `STATIC_URL` | `/static/` | Static URL prefix |
 | `MEDIA_URL` | `/media/` | Media URL prefix |
+| `MEDIA_S3_BUCKET` | `None` | Store the media files in this S3 bucket instead of `MEDIA_ROOT` (see [Media files in S3](#media-files-in-s3)) |
+| `MEDIA_S3_ENDPOINT_URL` | `None` | Endpoint of an S3-compatible provider other than AWS, e.g. `https://fsn1.your-objectstorage.com` |
+| `MEDIA_S3_REGION` | `None` | Region of the bucket |
+| `MEDIA_S3_ACCESS_KEY_ID` / `MEDIA_S3_SECRET_ACCESS_KEY` | `None` | Access key of the bucket; without it boto3 looks up credentials itself |
+| `MEDIA_S3_ADDRESSING_STYLE` | `None` | `path` or `virtual`; `path` for S3 servers without bucket subdomains, such as S3Mock |
 | `SSO_USER_MAX_PICTURE_SIZE` | `1048576` | Max user picture size in bytes (1 MB) |
 | `SSO_USER_PICTURE_REQUIRED` | `False` | Require a profile picture |
 | `SSO_GOOGLE_GEO_API_KEY` | `None` | Google Geocoding API key |
@@ -266,6 +271,23 @@ loaded if present and can override anything.
 | `SSO_ENABLE_PLAUSIBLE` | `False` | Enable Plausible analytics |
 | `ANALYTICS_CODE` | `''` | Analytics snippet |
 | `LOGGING_LEVEL_ROOT` / `LOGGING_LEVEL_SSO` / `LOGGING_LEVEL_DJANGO` / `LOGGING_LEVEL_DB` | `INFO` | Log levels |
+
+### Media files in S3
+
+With `MEDIA_S3_BUCKET` the pictures and their thumbnails go into an S3 bucket instead of `MEDIA_ROOT`, so
+the backend, the Celery worker and the cron jobs no longer need a shared volume. The URLs stay
+`MEDIA_URL` + file name, without a signature: clients store the picture URLs from the API and the OIDC
+`picture` claim, and a presigned URL would expire. The bucket itself can stay private; a read-only
+proxy in front of it serves `MEDIA_URL`, for example
+[nginx-s3-gateway](https://github.com/nginx/nginx-s3-gateway). The proxy must not list directories
+(`ALLOW_DIRECTORY_LIST=false`, the default there): a listing of `image/` would show the UUIDs of all
+users with a picture.
+
+To move an existing installation, copy the content of `MEDIA_ROOT` into the bucket (e.g. with
+`rclone copy`), switch, and copy once more for the uploads in between. The object keys are the paths
+relative to `MEDIA_ROOT`, so the database and the thumbnail cache stay valid. Compare both sides
+afterwards (e.g. with `rclone check`): a picture missing in the bucket shows up only as a broken image,
+not as an error.
 
 ## API
 

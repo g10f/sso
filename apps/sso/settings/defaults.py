@@ -210,6 +210,35 @@ MEDIA_ROOT = os.getenv('MEDIA_ROOT', BASE_DIR.parent / 'htdocs/media')
 MEDIA_URL = os.getenv('MEDIA_URL', '/media/')
 STATIC_URL = os.getenv('STATIC_URL', '/static/')
 
+MEDIA_S3_BUCKET = os.getenv('MEDIA_S3_BUCKET')
+if MEDIA_S3_BUCKET:
+    from botocore.config import Config
+
+    MEDIA_STORAGE = {
+        "BACKEND": "sso.storage.MediaS3Storage",
+        "OPTIONS": {
+            "bucket_name": MEDIA_S3_BUCKET,
+            "endpoint_url": os.getenv('MEDIA_S3_ENDPOINT_URL'),
+            "region_name": os.getenv('MEDIA_S3_REGION'),
+            "access_key": os.getenv('MEDIA_S3_ACCESS_KEY_ID'),
+            "secret_key": os.getenv('MEDIA_S3_SECRET_ACCESS_KEY'),
+            # The botocore defaults (60 s timeouts plus retries) would block a gunicorn worker for minutes when S3 is
+            # unreachable; with 1-2 workers that stops the whole site. Fail fast instead: the upload ends in an error.
+            # With client_config set, django-storages ignores its addressing_style option, so it is set here.
+            "client_config": Config(
+                connect_timeout=5,
+                read_timeout=15,
+                retries={"max_attempts": 2},
+                s3={"addressing_style": os.getenv('MEDIA_S3_ADDRESSING_STYLE')},
+            ),
+            "file_overwrite": False,
+        },
+    }
+else:
+    MEDIA_STORAGE = {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    }
+
 if RUNNING_TEST:
     STORAGES = {
         "default": {
@@ -221,9 +250,7 @@ if RUNNING_TEST:
     }
 else:
     STORAGES = {
-        "default": {
-            "BACKEND": "django.core.files.storage.FileSystemStorage",
-        },
+        "default": MEDIA_STORAGE,
         "staticfiles": {
             "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
         },
