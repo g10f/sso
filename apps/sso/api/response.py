@@ -1,10 +1,15 @@
 import logging
+import re
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils.translation import gettext as _
 from sso.utils.http import *  # @UnusedWildImport
 
 logger = logging.getLogger(__name__)
+
+# a javascript identifier or a dotted path of identifiers, e.g. user_apps or jQuery36001_1701, nothing that could
+# inject code into the jsonp response
+JSONP_CALLBACK_RE = re.compile(r'[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*', re.ASCII)
 
 
 def same_origin(url1, url2):
@@ -45,14 +50,17 @@ class JsonHttpResponse(HttpResponse):
 
         if allow_jsonp and request:
             callback = request.GET.get('callback', None)
-        if callback:
+        if callback and JSONP_CALLBACK_RE.fullmatch(callback):
             status = HTTP_200_OK
             content = "%s(%s)" % (callback, json.dumps(data, cls=DjangoJSONEncoder, ensure_ascii=False))
+            # the browser runs a jsonp response as script, with X-Content-Type-Options: nosniff only if the
+            # content type is a javascript one
+            content_type = 'application/javascript; charset=utf-8'
         else:
             content = json.dumps(data, cls=DjangoJSONEncoder, ensure_ascii=False)
+            content_type = 'application/json; charset=utf-8;'
 
-        super().__init__(content, status=status, content_type='application/json; charset=utf-8;',
-                         *args, **kwargs)
+        super().__init__(content, status=status, content_type=content_type, *args, **kwargs)
 
         if request:
             origin = request.META.get('HTTP_ORIGIN')
