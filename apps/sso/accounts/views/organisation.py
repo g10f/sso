@@ -193,7 +193,7 @@ class OrganisationChangeAcceptView(FormView):
             subject = ''.join(subject.splitlines())
             message = loader.render_to_string('accounts/email/organisationchange_accepted_email.txt', c)
             html_message = None  # loader.render_to_string(html_email_template_name, c)
-            user.email_user(subject, message, reply_to=['self.request.user.primary_email()'],
+            user.email_user(subject, message, reply_to=[self.request.user.primary_email().email],
                             html_message=html_message)
 
             # display success message

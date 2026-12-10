@@ -211,6 +211,14 @@ class AccountsSeleniumTests(SSOSeleniumTests):
         self.selenium.find_element(by=By.CLASS_NAME, value="alert-success")
         self.logout()
 
+        # the user can answer the mail about the accepted change to the admin who accepted it
+        # (until 5.8.2 the reply-to address was the literal text 'self.request.user.primary_email()')
+        admin = get_user_model().objects.get(username='GlobalAdmin')
+        accepted_mail = mail.outbox[-1]
+        self.assertEqual([get_user_model().objects.get(username='GunnarScherf').primary_email().email],
+                         accepted_mail.to)
+        self.assertEqual([admin.primary_email().email], accepted_mail.reply_to)
+
     @override_settings(SSO_POST_RESET_LOGIN=False)
     def test_password_reset(self):
         self.logout()

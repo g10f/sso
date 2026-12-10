@@ -41,7 +41,8 @@ def send_user_request_extended_access(admins,
             'days_since_access_request': (now() - access_request.last_modified).days,
         }
         message, subject = i18n_email_msg_and_subj(c, email_template_name, subject_template_name)
-        send_mail(subject, message, recipient_list=recipients, reply_to=[user.primary_email()], apply_async=apply_async)
+        send_mail(subject, message, recipient_list=recipients, reply_to=[force_str(user.primary_email())],
+                  apply_async=apply_async)
 
 
 class AccessRequestAcceptForm(forms.Form):
