@@ -448,6 +448,9 @@ LOGGING = {
         'require_debug_true': {
             '()': 'django.utils.log.RequireDebugTrue',
         },
+        'throttle_database_error_mails': {
+            '()': 'sso.utils.log_filters.ThrottleDatabaseErrorMails',
+        },
     },
     'handlers': {
         'console': {
@@ -457,7 +460,7 @@ LOGGING = {
         },
         'mail_admins': {
             'level': 'ERROR',
-            'filters': ['require_debug_false'],
+            'filters': ['require_debug_false', 'throttle_database_error_mails'],
             'class': 'django.utils.log.AdminEmailHandler',
             'formatter': 'verbose',
         },
