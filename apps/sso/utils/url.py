@@ -95,9 +95,13 @@ def get_base_url(request=None):
         use_https = request.is_secure()
         url = '%s://%s' % ('https' if use_https else 'http', domain)
         if not settings.RUNNING_TEST:
-            if use_https != settings.SSO_USE_HTTPS:
-                logger.error('Please check your SSO_USE_HTTPS setting. %s != %s. Headers=%s', use_https,
-                             settings.SSO_USE_HTTPS, request.headers)
+            # The SSO has no WebSocket endpoints, but browsers (e.g. through extensions) still try to open
+            # WebSocket connections to it. The proxy forwards them with "X-Forwarded-Proto: wss", which gunicorn
+            # doesn't count as https, so such a request is not a sign of a wrong SSO_USE_HTTPS setting.
+            is_websocket = request.headers.get('Upgrade', '').lower() == 'websocket'
+            if use_https != settings.SSO_USE_HTTPS and not is_websocket:
+                logger.error('Please check your SSO_USE_HTTPS setting. %s != %s. Path=%s Headers=%s', use_https,
+                             settings.SSO_USE_HTTPS, request.path, request.headers)
             if domain.lower().split(':')[0] != settings.SSO_DOMAIN.lower().split(':')[0]:
                 logger.error('Please check your SSO_DOMAIN setting. %s != %s', domain, settings.SSO_DOMAIN)
         return url
