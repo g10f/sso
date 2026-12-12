@@ -17,7 +17,7 @@ botocore==1.44.19
     #   boto3
     #   s3transfer
 celery==5.7.0
-    # via -r requirements/base.in
+    # via -r base.in
 certifi==2026.10.23
     # via requests
 cffi==2.1.1
@@ -38,34 +38,34 @@ click-repl==0.4.1
     # via celery
 cryptography==50.0.2
     # via
-    #   -r requirements/base.in
+    #   -r base.in
     #   fido2
 django==5.2.20
     # via
-    #   -r requirements/base.in
+    #   -r base.in
     #   django-formtools
     #   django-ipware
     #   django-recaptcha
     #   django-reversion
     #   django-storages
 django-formtools==2.7
-    # via -r requirements/base.in
+    # via -r base.in
 django-ipware==8.0.0
-    # via -r requirements/base.in
+    # via -r base.in
 django-recaptcha==4.1.0
-    # via -r requirements/base.in
+    # via -r base.in
 django-reversion==6.5.2
-    # via -r requirements/base.in
+    # via -r base.in
 django-storages==1.14.6
-    # via -r requirements/base.in
-fido2==2.2.1
-    # via -r requirements/base.in
+    # via -r base.in
+fido2==2.3.0
+    # via -r base.in
 geographiclib==2.1
     # via geopy
 geopy==2.5.0
-    # via -r requirements/base.in
+    # via -r base.in
 gunicorn==27.0.1
-    # via -r requirements/base.in
+    # via -r base.in
 idna==3.20
     # via requests
 jmespath==1.1.0
@@ -74,32 +74,32 @@ jmespath==1.1.0
     #   botocore
 kombu==5.7.0
     # via
-    #   -r requirements/base.in
+    #   -r base.in
     #   celery
 oauthlib==4.0.1
-    # via -r requirements/base.in
+    # via -r base.in
 pillow==13.0.0
     # via
-    #   -r requirements/base.in
+    #   -r base.in
     #   pillow-heif
 pillow-heif==1.9.0
-    # via -r requirements/base.in
+    # via -r base.in
 prompt-toolkit==3.0.53
     # via click-repl
-psycopg==3.3.9
-    # via -r requirements/base.in
-psycopg-c==3.3.9
+psycopg==3.3.10
+    # via -r base.in
+psycopg-c==3.3.10
     # via psycopg
 psycopg-pool==3.3.3
     # via psycopg
 pycparser==3.12
     # via cffi
 pyjwt==2.15.1
-    # via -r requirements/base.in
+    # via -r base.in
 pymemcache==4.0.0
-    # via -r requirements/base.in
+    # via -r base.in
 pyotp==2.12.4
-    # via -r requirements/base.in
+    # via -r base.in
 python-dateutil==2.9.0.post0
     # via
     #   botocore
@@ -107,17 +107,17 @@ python-dateutil==2.9.0.post0
 python-ipware==4.1.1
     # via django-ipware
 pytz==2026.6
-    # via -r requirements/base.in
+    # via -r base.in
 qrcode==8.2
-    # via -r requirements/base.in
+    # via -r base.in
 requests==2.34.2
-    # via -r requirements/base.in
+    # via -r base.in
 s3transfer==0.19.3
     # via boto3
 six==1.17.0
     # via python-dateutil
 sorl-thumbnail==13.5.0
-    # via -r requirements/base.in
+    # via -r base.in
 sqlparse==0.6.1
     # via django
 typing-extensions==4.16.0
@@ -138,4 +138,4 @@ vine==5.1.0
 wcwidth==0.9.4
     # via prompt-toolkit
 whitenoise==6.12.0
-    # via -r requirements/base.in
+    # via -r base.in
