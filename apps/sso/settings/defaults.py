@@ -398,11 +398,16 @@ if not (RUNNING_DEVSERVER or RUNNING_TEST):
 # SecurityMiddleware gives us X-Content-Type-Options and Referrer-Policy. HSTS and
 # the http->https redirect stay off: they belong to the proxy that terminates tls,
 # and SECURE_SSL_REDIRECT would loop because the request reaches us as http.
-# same-origin, django's default. no-referrer (which keycloak sends) is not an
-# option here: it makes the browser send "Origin: null" on form posts, which
-# CsrfViewMiddleware rejects, and it would silently disable the referer check
-# that guards the cookie authenticated api in api/views/generic.py.
-SECURE_REFERRER_POLICY = 'same-origin'
+# strict-origin-when-cross-origin, the browser default: same-origin requests keep
+# the full referer, cross-origin requests only get our origin, never the path.
+# same-origin (django's default) sends no referer at all to other hosts, and the
+# openstreetmap tile servers answer tile requests without a referer with 403
+# "Access blocked" (map widget of the organisation addresses).
+# no-referrer (which keycloak sends) is not an option either: it makes the
+# browser send "Origin: null" on form posts, which CsrfViewMiddleware rejects,
+# and it would silently disable the referer check that guards the cookie
+# authenticated api in api/views/generic.py.
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
 # django defaults this to same-origin, which would cut window.opener for the
 # clients that open the login in a popup (display=popup).
 SECURE_CROSS_ORIGIN_OPENER_POLICY = None
