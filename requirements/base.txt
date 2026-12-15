@@ -50,7 +50,7 @@ django==5.2.20
     #   django-storages
 django-formtools==2.7
     # via -r requirements/base.in
-django-ipware==8.0.0
+django-ipware==9.0.1
     # via -r requirements/base.in
 django-recaptcha==4.1.0
     # via -r requirements/base.in
@@ -104,7 +104,7 @@ python-dateutil==2.9.0.post0
     # via
     #   botocore
     #   celery
-python-ipware==4.1.1
+python-ipware==5.0.1
     # via django-ipware
 pytz==2026.6
     # via -r requirements/base.in
