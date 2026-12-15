@@ -98,7 +98,7 @@ pyjwt==2.15.1
     # via -r requirements/base.in
 pymemcache==4.0.0
     # via -r requirements/base.in
-pyotp==2.12.4
+pyotp==2.12.5
     # via -r requirements/base.in
 python-dateutil==2.9.0.post0
     # via

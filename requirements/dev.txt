@@ -247,7 +247,7 @@ pymemcache==4.0.0
     #   -r requirements/base.in
 pyopenssl==26.5.1
     # via -r requirements/dev.in
-pyotp==2.12.4
+pyotp==2.12.5
     # via
     #   -c requirements/base.txt
     #   -r requirements/base.in
@@ -299,7 +299,7 @@ s3transfer==0.19.3
     # via
     #   -c requirements/base.txt
     #   boto3
-selenium==4.54.0
+selenium==4.55.0
     # via -r requirements/dev.in
 simple-websocket==1.1.0
     # via python-engineio
