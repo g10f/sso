@@ -1,6 +1,6 @@
 # Build stage: installs the Python packages into /venv. Only psycopg-c is compiled from source,
 # the other packages come as wheels with their libraries included.
-FROM python:3.14.10-slim AS build
+FROM python:3.14.11-slim AS build
 
 RUN set -ex \
     && apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev \
@@ -11,7 +11,7 @@ RUN python3 -m venv /venv \
     && /venv/bin/pip install --no-cache-dir -r /requirements.txt
 
 
-FROM python:3.14.10-slim
+FROM python:3.14.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
