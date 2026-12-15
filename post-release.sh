@@ -11,10 +11,12 @@
 #   3. runs "git release X.Y.Z" in the theme: it writes the version into the theme's __version__, creates the
 #      tag and pushes. The CI of the theme builds that tag and decides where it is deployed.
 #
-# A theme repository with a file .skip-release is skipped. A theme that is not ready for a release (not on
-# main, uncommitted changes, behind origin) is reported and skipped, the other themes are released anyway;
-# the script then ends with an error, so that the skipped theme is not overlooked. Running it again releases
-# the themes that are still missing (a theme that already has the release X.Y.Z is left alone).
+# A theme repository with a file .skip-release is skipped. A theme that is only behind origin/main is
+# updated first (fast-forward). A theme that is not ready for a release (not on main, uncommitted changes,
+# origin not reachable, main diverged from origin/main) is reported and skipped, the other themes are
+# released anyway; the script then ends with an error, so that the skipped theme is not overlooked. Running
+# it again releases the themes that are still missing (a theme that already has the release X.Y.Z is left
+# alone).
 #
 # This file is the same in the base repositories (sso, blog-site), only IMAGE and NAME differ.
 
@@ -104,11 +106,23 @@ for theme_dir in "${themes[@]}"; do
     skipped+=("$theme_dir")
     continue
   fi
-  if ! git -C "$theme_dir" fetch --quiet --tags origin \
-      || ! git -C "$theme_dir" merge-base --is-ancestor origin/main HEAD; then
-    echo "not released: $theme_dir is behind origin/main (or origin could not be fetched), pull first" >&2
+  if ! git -C "$theme_dir" fetch --quiet --tags origin; then
+    echo "not released: origin of $theme_dir could not be fetched" >&2
     skipped+=("$theme_dir")
     continue
+  fi
+  # Renovate merges updates into main on the server, so a theme is often only behind origin/main. That case
+  # is caught up here (fast-forward, nothing local to lose); a theme whose main has diverged from origin/main
+  # needs a look by hand.
+  if ! git -C "$theme_dir" merge-base --is-ancestor origin/main HEAD; then
+    if git -C "$theme_dir" merge-base --is-ancestor HEAD origin/main; then
+      git -C "$theme_dir" merge --quiet --ff-only origin/main
+      echo "$theme_dir was behind origin/main, updated it (fast-forward)"
+    else
+      echo "not released: main of $theme_dir has diverged from origin/main, merge or rebase it first" >&2
+      skipped+=("$theme_dir")
+      continue
+    fi
   fi
   if git -C "$theme_dir" rev-parse --quiet --verify "refs/tags/$version" >/dev/null; then
     echo "$theme_dir already has the release $version, nothing to do"
