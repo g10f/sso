@@ -8,7 +8,7 @@
   <ol class="breadcrumb">
     <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
     <li><a href="{% url 'emails:groupemail_list' %}">{% translate 'Emails' %}</a></li>
-    <li><a href="{% url 'emails:groupemail_detail' uuid %}">{{ form.initial.email.groupemail.name }}</a></li>
+    <li><a href="{% url 'emails:groupemail_detail' uuid %}">{{ form.instance.email.groupemail.name }}</a></li>
     <li class="active">{% translate 'Add email forwarding' %}</li>
   </ol>
 {% endblock breadcrumb %}

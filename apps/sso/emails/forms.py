@@ -13,13 +13,16 @@ class EmailForwardForm(BaseForm):
 
     class Meta:
         model = EmailForward
-        fields = ('forward', 'email')
-        widgets = {
-            'email': forms.HiddenInput(),
-        }
+        # "email" is not a form field: the view sets it on the instance from the group email in the URL,
+        # for which it has checked the access. A hidden field could be changed to any other email address.
+        fields = ('forward',)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def clean_forward(self):
+        forward = self.cleaned_data['forward']
+        # the model's unique check for (email, forward) is skipped, because "email" is not a form field
+        if EmailForward.objects.filter(email=self.instance.email, forward=forward).exists():
+            raise ValidationError(_('The email address already exists'))
+        return forward
 
 
 class EmailForwardInlineForm(BaseTabularInlineForm):

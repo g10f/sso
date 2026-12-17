@@ -157,7 +157,7 @@ def emails(request):
             messages.success(request, _("The email \"%(email)s\" was saved successfully.") % {'email': user_email})
             return redirect(post_change_redirect)
         else:
-            add_form = SelfUserEmailAddForm(request.POST)
+            add_form = SelfUserEmailAddForm(request.POST, user=user)
             if add_form.is_valid():
                 user_email = add_form.save()
                 change_message = ChangedDataList(add_form, []).change_message()
@@ -168,7 +168,7 @@ def emails(request):
                 send_useremail_confirmation(user_email, request)
                 return redirect(post_change_redirect)
     else:
-        add_form = SelfUserEmailAddForm(initial={'user': user.id})
+        add_form = SelfUserEmailAddForm(user=user)
 
     context = {'confirmed_count': UserEmail.objects.filter(user=user, confirmed=True).count(), 'form': add_form, 'max_email_adresses': UserEmail.MAX_EMAIL_ADRESSES,
         'redirect_uri': redirect_uri}

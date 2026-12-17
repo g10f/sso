@@ -257,11 +257,18 @@ class PhoneNumberForm(BaseTabularInlineForm):
 
 class SelfUserEmailAddForm(forms.Form):
     email = EmailFieldLower(max_length=254, label=_('Email address'), required=False)
-    user = forms.IntegerField(widget=forms.HiddenInput())
 
     error_messages = {
         'duplicate_email': _("The email address \"%(email)s\" is already in use."),
+        # same msgid as in user_email_detail.html, which is already translated
+        'max_email_addresses': _("You can enter up to %(max_email_adresses)s email addresses."),
     }
+
+    def __init__(self, *args, user, **kwargs):
+        # the owner of the new address is the logged-in user, passed in by the view.
+        # It must not come from the form data: a hidden field can be changed to the id of any other user.
+        self.user = user
+        super().__init__(*args, **kwargs)
 
     def clean_email(self):
         # Check if email is unique,
@@ -273,11 +280,16 @@ class SelfUserEmailAddForm(forms.Form):
         if qs.exists():
             raise forms.ValidationError(self.error_messages['duplicate_email'] % {'email': email})
 
+        # the page hides the input once the limit is reached, a hand-made POST does not
+        if UserEmail.objects.filter(user=self.user).count() >= UserEmail.MAX_EMAIL_ADRESSES:
+            raise forms.ValidationError(
+                self.error_messages['max_email_addresses'] % {'max_email_adresses': UserEmail.MAX_EMAIL_ADRESSES})
+
         return email
 
     def save(self):
         cd = self.cleaned_data
-        user_email = UserEmail(email=cd['email'], user_id=cd['user'])
+        user_email = UserEmail(email=cd['email'], user=self.user)
         user_email.save()
         return user_email
 

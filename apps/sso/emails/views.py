@@ -2,7 +2,9 @@ import logging
 
 from django.contrib.auth.decorators import login_required, permission_required
 from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
@@ -27,11 +29,23 @@ class GroupEmailForwardCreateView(CreateView):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
-    def get_initial(self):
-        group_email = GroupEmail.objects.get_by_natural_key(self.kwargs['uuid'])
-        initial = self.initial.copy()
-        initial.update({'email': group_email.email})
-        return initial
+    def get_form_kwargs(self):
+        # the forwarding always belongs to the group email of the URL, for which dispatch checked the access
+        group_email = get_object_or_404(GroupEmail, uuid=self.kwargs['uuid'])
+        kwargs = super().get_form_kwargs()
+        kwargs['instance'] = EmailForward(email=group_email.email)
+        return kwargs
+
+    def form_valid(self, form):
+        # two requests at the same time (a double click) both pass the duplicate check of the form,
+        # the second one then fails at the unique constraint: show the form error instead of an error page.
+        # The inner atomic block is a savepoint, so the transaction of the request stays usable.
+        try:
+            with transaction.atomic():
+                return super().form_valid(form)
+        except IntegrityError:
+            form.add_error('forward', _('The email address already exists'))
+            return self.form_invalid(form)
 
     def get_success_url(self):
         return reverse('emails:groupemail_detail', args=[self.kwargs['uuid']])
@@ -50,6 +64,11 @@ class GroupEmailForwardDeleteView(DeleteView):
         if not request.user.has_groupemail_access(self.kwargs['uuid']):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
+
+    def get_queryset(self):
+        # only forwardings of the group email in the URL: the access check in dispatch is for that group,
+        # the pk alone would also find forwardings of other email addresses
+        return super().get_queryset().filter(email__groupemail__uuid=self.kwargs['uuid'])
 
     def get_success_url(self):
         return reverse('emails:groupemail_detail', args=[self.kwargs['uuid']])

@@ -293,6 +293,17 @@ def read_permission(request, obj, required_scope=None):
             return True, None
 
 
+def get_email_verified(data):
+    """
+    email_verified from the request data: True, False or None if it is missing.
+    Any other JSON type is refused, because a string like "false" would be saved as True.
+    """
+    email_verified = data.get('email_verified')
+    if email_verified is not None and not isinstance(email_verified, bool):
+        raise ValueError("email_verified must be true or false.")
+    return email_verified
+
+
 def replace_permission(request, obj):
     """
     user is the authenticated user
@@ -404,11 +415,15 @@ class UserDetailView(UserMixin, JsonDetailView):
         object_data = map_dict2dict(API_USER_MAPPING, data)
         object_data['is_active'] = True
 
-        if 'email_verified' in data and obj.primary_email():
+        # users must not confirm their own email address through the API: the value is ignored (not rejected)
+        # for the own record, because clients send back the complete object they got from a GET
+        is_own_record = request.user.uuid == obj.uuid
+        email_verified = get_email_verified(data)
+        if email_verified is not None and not is_own_record and obj.primary_email():
             email = obj.primary_email()
             if email:
-                if email.confirmed != data['email_verified']:
-                    email.confirmed = data['email_verified']
+                if email.confirmed != email_verified:
+                    email.confirmed = email_verified
                     email.save(update_fields=['last_modified', 'confirmed'])
                     if email.primary and not email.confirmed:
                         # if the current email is the primary email and not confirmed
@@ -440,6 +455,7 @@ class UserDetailView(UserMixin, JsonDetailView):
         """
         if 'email' not in data:
             raise ValueError(_("E-mail value is missing"))
+        email_verified = get_email_verified(data)
         try:
             User.objects.get_by_email(data['email'])
             raise ValueError(_("A user with that email address already exists."))
@@ -494,7 +510,7 @@ class UserDetailView(UserMixin, JsonDetailView):
         self.object.role_profiles.set(initial_role_profiles)
 
         # email
-        self.object.create_primary_email(email=data['email'], confirmed=data.get('email_verified'))
+        self.object.create_primary_email(email=data['email'], confirmed=email_verified)
 
         if 'organisations' in data:
             self._update_user_organisation(data)
