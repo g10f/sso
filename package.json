@@ -1,12 +1,11 @@
 {
   "dependencies": {
     "@github/webauthn-json": "^2.1.1",
-    "bootstrap": "^5.3.8",
-    "bootstrap-icons": "^1.13.1",
+    "bootstrap": "^5.3.9",
+    "bootstrap-icons": "^1.13.2",
     "cropperjs": "^1.6.2",
     "jquery": "^3.7.1",
-    "select2": "^4.1.0-rc.0",
-    "select2-bootstrap-5-theme": "../select2-bootstrap-5-theme"
+    "select2": "^4.2.0"
   },
   "devDependencies": {
     "gulp": "*",
