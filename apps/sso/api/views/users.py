@@ -201,6 +201,36 @@ def get_user_list(request):
     return JsonHttpResponse(request=request, data=userinfo)
 
 
+def is_privileged_user(user):
+    """
+    superusers, staff, service accounts and every kind of admin
+    """
+    if not user.is_active:
+        # Django gives a deactivated user no permissions at all. The question here is what the user is
+        # after an activation, so the permissions are looked up with a copy that is active (and never saved).
+        user = User.objects.get(pk=user.pk)
+        user.is_active = True
+    return (user.is_superuser or user.is_staff or user.is_service
+            or user.is_user_admin or user.is_organisation_admin
+            or user.is_app_user_admin() or user.is_global_app_admin)
+
+
+def check_modify_permission(request, target_user):
+    """
+    PUT and DELETE of the v1 API are for one client application, which decides on its own who may create and
+    deactivate accounts: the logged-in user needs no admin permission here.
+    Privileged accounts are excepted from that, because changing the organisations of an admin changes what
+    the admin can administrate, and deactivating an admin locks the admin out. They can only be changed
+    by a user who may change them in the user administration as well.
+    """
+    if not is_privileged_user(target_user):
+        return
+    if request.user.has_perm('accounts.change_user') and request.user.has_user_access(target_user.uuid):
+        return
+    raise PermissionDenied("The user %s is an admin or a service account and can not be changed with this API."
+                           % target_user.uuid.hex)
+
+
 class UserDetailView(View):
     # used for global navigation bar
     is_apps_only = False
@@ -277,6 +307,7 @@ class UserDetailView(View):
         organisations = Organisation.objects.filter(uuid__in=userinfo['organisations'].keys())
 
         if user:
+            check_modify_permission(request, user)
             user.set_organisations(organisations)
             user.is_active = True
             user.save()
@@ -311,6 +342,7 @@ class UserDetailView(View):
     def delete(self, request, uuid, *args, **kwargs):
         try:
             self.object = User.objects.get(uuid=uuid)
+            check_modify_permission(request, self.object)
             self.object.is_active = False
             self.object.save()
         except ObjectDoesNotExist:
