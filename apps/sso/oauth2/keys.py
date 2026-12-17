@@ -1,4 +1,5 @@
 import logging
+from uuid import UUID
 from base64 import b64encode, urlsafe_b64encode
 from datetime import timedelta
 
@@ -109,6 +110,14 @@ def create_key(algorithm, rotate=True):
 
 
 def _get_key_by_kid_and_name(kid, name):
+    # the kid comes from the header of a token or session cookie, before the signature is checked:
+    # anything that is no UUID is refused here, before it is used in the query and as cache key.
+    # Callers treat a ValueError as an invalid token.
+    try:
+        UUID(kid)
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("The kid is not a valid UUID")
+
     def get_kid_value():
         try:
             return ComponentConfig.objects.get(component__uuid=kid, name=name).value

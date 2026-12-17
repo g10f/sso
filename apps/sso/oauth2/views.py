@@ -278,10 +278,12 @@ class TwoFactorRequiredError(oauth2.OAuth2Error):
 
 
 def get_acr_claim(request):
-    claims = json.loads(get_request_param(request, 'claims', '{}'))
+    # the claims parameter comes from the request: when it is no JSON or has another structure
+    # (ValueError includes JSONDecodeError, TypeError e.g. for a list or null), there is no acr claim
     try:
+        claims = json.loads(get_request_param(request, 'claims', '{}'))
         return claims['id_token']['acr']['values']
-    except KeyError:
+    except (ValueError, KeyError, TypeError):
         return None
 
 

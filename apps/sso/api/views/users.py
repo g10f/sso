@@ -2,7 +2,7 @@ import logging
 
 from sorl.thumbnail import get_thumbnail
 
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -19,6 +19,7 @@ from sso.accounts.email import send_account_created_email
 from sso.accounts.models import ApplicationRole, User
 from sso.api.decorators import api_user_passes_test, catch_errors
 from sso.api.response import JsonHttpResponse
+from sso.api.views.users_v2 import read_permission
 from sso.oauth2.decorators import client_required
 from sso.organisations.models import Organisation
 from sso.registration import default_username_generator
@@ -246,6 +247,10 @@ class UserDetailView(View):
             selected_user = request.user
         else:
             selected_user = get_object_or_404(User, uuid=uuid)
+            # the data of another user is only for admins of that user, same rule as in the v2 API
+            is_allowed, reason = read_permission(request, selected_user)
+            if not is_allowed:
+                raise PermissionDenied(reason)
 
         if self.is_apps_only:
             userinfo = get_userapps(selected_user, request)

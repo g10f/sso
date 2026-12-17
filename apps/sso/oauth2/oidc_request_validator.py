@@ -27,12 +27,33 @@ logger = logging.getLogger(__name__)
 
 
 def get_client_id_and_secret_from_auth_header(request):
-    if 'Authorization' in request.headers:
-        # client credentials grant type
-        http_authorization = request.headers['Authorization'].split(' ')
-        if (len(http_authorization) == 2) and http_authorization[0] == 'Basic':
-            data = base64.b64decode(force_bytes(http_authorization[1])).decode()
-            return data.split(':')
+    """
+    client_id and client_secret from a HTTP Basic Authorization header,
+    or None if there is no such header or it can not be parsed
+    """
+    if 'Authorization' not in request.headers:
+        return None
+    http_authorization = request.headers['Authorization'].split(' ')
+    if len(http_authorization) != 2 or http_authorization[0] != 'Basic':
+        # e.g. a Bearer token
+        return None
+    try:
+        data = base64.b64decode(force_bytes(http_authorization[1])).decode()
+    except ValueError:
+        # no base64 (binascii.Error) or no UTF-8 (UnicodeDecodeError), both are ValueErrors
+        return None
+    # only the first colon separates id and secret, the secret may contain colons (RFC 7617)
+    client_id, separator, client_secret = data.partition(':')
+    if not separator:
+        return None
+    return client_id, client_secret
+
+
+def set_client_credentials_from_auth_header(request):
+    # leaves the values from the request body untouched, when the header has no usable credentials
+    credentials = get_client_id_and_secret_from_auth_header(request)
+    if credentials is not None:
+        request.client_id, request.client_secret = credentials
 
 
 def valid_authorization_codes():
@@ -189,7 +210,7 @@ class OIDCRequestValidator(RequestValidator):
         if request.grant_type in ['client_credentials', 'password', 'refresh_token']:
             # http://tools.ietf.org/html/rfc6749#section-4.4
             if 'Authorization' in request.headers:
-                request.client_id, request.client_secret = get_client_id_and_secret_from_auth_header(request)
+                set_client_credentials_from_auth_header(request)
         try:
             # 1. check the client_id
             client = self._get_client(request.client_id, request)
@@ -421,7 +442,7 @@ class OIDCRequestValidator(RequestValidator):
         if not request.client_id:
             if 'Authorization' in request.headers:
                 # client credentials grant type
-                request.client_id, request.client_secret = get_client_id_and_secret_from_auth_header(request)
+                set_client_credentials_from_auth_header(request)
 
         client = self._get_client(request.client_id, request)
         if client.type in CONFIDENTIAL_CLIENTS:
