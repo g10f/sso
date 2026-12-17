@@ -150,7 +150,9 @@ def emails(request):
                 pass
             return redirect(post_change_redirect)
         elif 'set_primary' in request.POST:
-            user_email = get_object_or_404(UserEmail, id=request.POST['set_primary'], user=user)
+            # only a confirmed address can become the primary one: the primary address is the email claim
+            # for the clients and receives the password reset. The page shows the button only for confirmed ones.
+            user_email = get_object_or_404(UserEmail, id=request.POST['set_primary'], user=user, confirmed=True)
             user_email.primary = True
             user_email.save()
             UserEmail.objects.filter(user=user_email.user, primary=True).exclude(pk=user_email.pk).update(primary=False)

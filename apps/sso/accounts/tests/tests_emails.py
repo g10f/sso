@@ -46,3 +46,28 @@ class SelfEmailTest(TestCase):
         self.assertTrue(response.context['form'].errors['email'])
         self.assertFalse(UserEmail.objects.filter(email='toomany@example.com').exists())
         self.assertEqual(UserEmail.objects.filter(user=self.user).count(), UserEmail.MAX_EMAIL_ADRESSES)
+
+    def test_set_primary(self):
+        UserEmail.objects.filter(user=self.user, primary=False).delete()
+        primary_email = UserEmail.objects.get(user=self.user, primary=True)
+        second_email = UserEmail.objects.create(user=self.user, email='second@example.com', confirmed=False)
+
+        # an unconfirmed address can not be made the primary one
+        response = self.client.post(reverse('accounts:emails'), {'set_primary': second_email.pk})
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(UserEmail.objects.get(pk=second_email.pk).primary)
+        self.assertTrue(UserEmail.objects.get(pk=primary_email.pk).primary)
+
+        # a confirmed one can
+        second_email.confirmed = True
+        second_email.save()
+        response = self.client.post(reverse('accounts:emails'), {'set_primary': second_email.pk})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(UserEmail.objects.get(pk=second_email.pk).primary)
+        self.assertFalse(UserEmail.objects.get(pk=primary_email.pk).primary)
+
+    def test_set_primary_with_email_of_other_user(self):
+        other_email = UserEmail.objects.create(user=self.other_user, email='other@example.com', confirmed=True)
+        response = self.client.post(reverse('accounts:emails'), {'set_primary': other_email.pk})
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(UserEmail.objects.get(pk=other_email.pk).primary)

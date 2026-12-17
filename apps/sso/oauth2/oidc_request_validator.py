@@ -433,7 +433,9 @@ class OIDCRequestValidator(RequestValidator):
         # legacy client's can use grant_type=password
         # http://tools.ietf.org/html/rfc6749#section-4.3
         user = authenticate(username=username, password=password)
-        if user:
+        # authenticate also returns deactivated users (the login form needs them for its error message),
+        # so the check for is_active has to be done here
+        if user and user.is_active:
             request.user = user
             return True
         return False
