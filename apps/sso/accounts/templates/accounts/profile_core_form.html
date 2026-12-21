@@ -5,8 +5,8 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li class="active">{% translate 'My Account' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'My Account' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -26,8 +26,8 @@
     {% include 'include/_field.html' with field=form.language %}
     {% include 'include/_field.html' with field=form.timezone %}
 
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         {% if redirect_uri %}<a class="btn btn-secondary" href="{{ redirect_uri }}">{% translate 'Back' %}</a>{% endif %}
         <a class="btn btn-secondary" href="{% url 'accounts:delete_profile' %}">{% translate 'Delete' %}</a>
         <button type="submit" class="btn btn-secondary" name="_continue">{% translate 'Save and continue editing' %}</button>

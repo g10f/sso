@@ -6,9 +6,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'organisations:organisation_list' %}">{% translate 'Organisations' %}</a></li>
-    <li class="active">{{ object.name }}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:organisation_list' %}">{% translate 'Organisations' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ object.name }}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -200,7 +200,7 @@
           {% translate 'Transregional distance' %}:
         </div>
         <div class="col-8">
-          <span data-bs-toggle="tooltip" data-placement="right" title="{% translate 'Distance used for calculations of transregional events [km].' %}">
+          <span data-bs-toggle="tooltip" data-bs-placement="right" title="{% translate 'Distance used for calculations of transregional events [km].' %}">
             {{ organisation.transregional_measure_distance.km|floatformat }} km</span>
         </div>
       </div>
@@ -254,7 +254,7 @@
   <br>
 
   <div class="row">
-    <div class="g10f-form-control_lg">
+    <div>
       {% block submit_group %}
         {% if has_organisation_access %}
           {% if perms.organisations.delete_organisation %}

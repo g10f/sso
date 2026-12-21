@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'access_requests:extend_access_list' %}">{% translate 'Request extended access list' %}</a></li>
-    <li class="active">{% translate 'Accept extended access' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'access_requests:extend_access_list' %}">{% translate 'Request extended access list' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Accept extended access' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -26,56 +26,56 @@
     {% include 'include/_form_boilerplate.html' %}
     {% include 'include/_static_picture_field.html' with field=access_request.user.picture %}
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'First name' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.user.first_name }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'First name' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.user.first_name }}</p></div>
     </div>
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Last name' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.user.last_name }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Last name' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.user.last_name }}</p></div>
     </div>
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Email address' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.user.primary_email }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Email address' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.user.primary_email }}</p></div>
     </div>
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Phone number' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.user.primary_phone }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Phone number' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.user.primary_phone }}</p></div>
     </div>
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Message' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.message }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Message' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.message }}</p></div>
     </div>
     {% if access_request.user.organisations.all %}
-      <div class="form-group">
-        <label class="col-form-label">{% translate 'Organisation' %}</label>
-        <div class="g10f-form-control"><p class="form-control-plaintext">
+      <div class="row mb-3">
+        <label class="col-sm-3 col-form-label">{% translate 'Organisation' %}</label>
+        <div class="col-sm-9"><p class="form-control-plaintext">
           {% for organisation in access_request.user.organisations.all %}{{ organisation }}
             {% if not forloop.last %}, {% endif %}{% endfor %}</p></div>
       </div>
     {% endif %}
     {% if access_request.organisation %}
-      <div class="form-group">
-        <label class="col-form-label">{% translate 'New Organisation' %}</label>
-        <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.organisation }}</p></div>
+      <div class="row mb-3">
+        <label class="col-sm-3 col-form-label">{% translate 'New Organisation' %}</label>
+        <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.organisation }}</p></div>
       </div>
     {% endif %}
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Application' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ access_request.application|default_if_none:"" }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Application' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ access_request.application|default_if_none:"" }}</p></div>
     </div>
     {% if has_user_access %}
-      <div class="form-group">
-        <label class="col-form-label">{% translate 'Edit details' %}</label>
-        <div class="g10f-form-control"><p class="form-control-plaintext">
+      <div class="row mb-3">
+        <label class="col-sm-3 col-form-label">{% translate 'Edit details' %}</label>
+        <div class="col-sm-9"><p class="form-control-plaintext">
           <a href="{% url 'accounts:update_user' access_request.user.uuid.hex %}">{{ access_request.user.username }}</a>
         </p></div>
       </div>
     {% endif %}
 
     {% if access_request.is_open %}
-      <div class="form-group">
-        <div class="g10f-form-control_lg">
+      <div class="row mb-3">
+        <div class="col-12">
           {% block submit_group %}
             <button name="action" value="deny-with-email" class="btn btn-secondary">{% translate 'Deny extended access and send email' %}</button>
             <button name="action" value="deny" class="btn btn-secondary">{% translate 'Deny extended access' %}</button>

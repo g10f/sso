@@ -5,10 +5,10 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'organisations:organisation_list' %}">{% translate 'Organisations' %}</a></li>
-    <li><a href="{% url 'organisations:organisation_detail' object.uuid.hex %}">{{ object.name }}</a></li>
-    <li class="active">{% translate 'Update Organisation' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:organisation_list' %}">{% translate 'Organisations' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:organisation_detail' object.uuid.hex %}">{{ object.name }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Update Organisation' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -58,8 +58,8 @@
       {% endfor %}
     </div>
 
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         {% block submit_group %}
           {% if redirect_uri %}
             <a class="btn btn-secondary" href="{{ redirect_uri }}">{% translate 'Back' %}</a>{% endif %}

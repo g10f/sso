@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'auth:mfa-detail' %}">{% translate 'Security' %}</a></li>
-    <li class="active">{% translate 'Update Device' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'auth:mfa-detail' %}">{% translate 'Security' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Update Device' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -15,9 +15,9 @@
   <h1>{% translate 'Update Device' %}</h1>
 
   <form class="form-horizontal" method="post">
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Type' %}</label>
-      <div class="g10f-form-control">
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Type' %}</label>
+      <div class="col-sm-9">
         <div class="form-control-plaintext">{{ object.get_child.default_name }}
         {% if not object.confirmed %}<span class="badge rounded-pill bg-danger">{% translate 'unconfirmed' %}</span>{% endif %}
         </div>
@@ -27,8 +27,8 @@
     {% include 'include/_form_boilerplate.html' %}
     {% include 'include/_field.html' with field=form.name %}
 
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         <button type="submit" class="btn btn-primary">{% translate 'Save' %}</button>
 {#        {% if not object.confirmed %}#}
 {#        <button type="submit" class="btn btn-primary" name="confirm" >{% translate 'Confirm' %}</button>#}

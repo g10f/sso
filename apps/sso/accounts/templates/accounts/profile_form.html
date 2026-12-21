@@ -5,8 +5,8 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li class="active">{% translate 'My Account' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'My Account' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -39,8 +39,8 @@
         <div class="tab-pane" role="tabpanel" id="{{ formset.prefix }}">{% include formset.form.template %}</div>
       {% endfor %}
 
-      <div class="form-group">
-        <div class="g10f-form-submit">
+      <div class="row mb-3">
+        <div class="offset-sm-3 col-sm-9">
           {% if redirect_uri %}
             <a class="btn btn-primary" href="{{ redirect_uri }}">
               {% if user.is_picture_required %}

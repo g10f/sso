@@ -1,7 +1,7 @@
 {% load form %}
-<div class="form-group">
-  <label class="col-form-label">{{ field.label }}</label>
-  <div class="g10f-form-control">
+<div class="row mb-3">
+  <label class="col-sm-3 col-form-label">{{ field.label }}</label>
+  <div class="col-sm-9">
        <p class="form-control-plaintext">
        {{ field.form|selected_choice:field.name }}
   </div>

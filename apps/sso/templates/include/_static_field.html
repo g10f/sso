@@ -1,6 +1,6 @@
-<div class="form-group {{ extra_class }}">
-  <label class="col-form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
-  <div class="g10f-form-control">
+<div class="row mb-3 {{ extra_class }}">
+  <label class="col-sm-3 col-form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+  <div class="col-sm-9">
     <div class="form-control-plaintext">{{ field.value|default_if_none:"" }}</div>
   </div>
 </div>

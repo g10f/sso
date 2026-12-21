@@ -1,15 +1,14 @@
 {% load i18n form %}
 {% if field|length > 1 %}
-  <div class="table-responsive align-middle {% if field.errors %}has-error{% endif %}">
+  <div class="table-responsive align-middle">
     <table>
       <tr>
         <td class="p-2">
           <div class="form-label mb-1">{{ field.label }}:</div>
           {{ field }}
-          {% if field.help_text or field.errors %}
-            <div class="form-text mb-1">{{ field.help_text }}
-              {% for error in field.errors %}{{ error }} {% endfor %}</div>
-          {% endif %}
+          {% if field.errors %}
+            <div class="invalid-feedback d-block" id="{{ field.auto_id }}_error">{% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}{% if field.help_text %}
+            <div class="form-text mb-1" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
         </td>
         <td class="p-2">
           <button class="btn btn-success" type="submit">{% translate 'Save' %}</button>

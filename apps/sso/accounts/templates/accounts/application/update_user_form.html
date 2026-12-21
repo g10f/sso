@@ -6,9 +6,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'accounts:user_list' %}">{% translate 'User List' %}</a></li>
-    <li class="active">{% translate 'Change User' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:user_list' %}">{% translate 'User List' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Change User' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -53,9 +53,9 @@
         {% if perms.registration.change_registrationprofile %}
           {% with registrationprofile=form.user.registrationprofile %}
             {% if registrationprofile %}
-              <div class="form-group">
-                <label class="col-form-label"></label>
-                <div class="g10f-form-control">
+              <div class="row mb-3">
+                <label class="col-sm-3 col-form-label"></label>
+                <div class="col-sm-9">
                   <a href="{% url 'registration:update_user_registration' registrationprofile.pk %}">{% translate 'Registration' %}</a>
                 </div>
               </div>
@@ -80,8 +80,8 @@
       </div>
     {% endfor %}
 
-    <div class="form-group">
-      <div class="g10f-form-control_lg">
+    <div class="row mb-3">
+      <div class="col-12">
         {% if not form.user.is_active %}
           <button type="submit" class="btn btn-success" name="_activate">{% translate 'Activate User' %}</button>
         {% endif %}
@@ -103,7 +103,7 @@
         {% endif %}
 
         {% if form.user.organisations.all %}
-          <button type="submit" class="btn btn-danger" name="_remove_org" data-bs-toggle="tooltip" data-placement="top"
+          <button type="submit" class="btn btn-danger" name="_remove_org" data-bs-toggle="tooltip" data-bs-placement="top"
                   title="{% translate "After removing the user from your organisation, only the global admin has access to the user." %}">{% translate 'Remove from organisation' %}</button>
         {% endif %}
 

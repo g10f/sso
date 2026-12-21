@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'accounts:organisationchange_list' %}">{% translate 'Organisation Changes' %}</a></li>
-    <li class="active">{% translate 'Accept Organisation Change' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:organisationchange_list' %}">{% translate 'Organisation Changes' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Accept Organisation Change' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -27,47 +27,47 @@
     {% include 'include/_form_boilerplate.html' %}
     {% include 'include/_static_picture_field.html' with field=organisationchange.user.picture %}
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'First name' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.user.first_name }}</p>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'First name' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.user.first_name }}</p>
       </div>
     </div>
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Last name' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.user.last_name }}</p>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Last name' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.user.last_name }}</p>
       </div>
     </div>
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Email address' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.user.primary_email }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Email address' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.user.primary_email }}</p></div>
     </div>
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Phone number' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.user.primary_phone | default_if_none:""}}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Phone number' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.user.primary_phone | default_if_none:""}}</p></div>
     </div>
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Previous organisation' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.original_organisation|default_if_none:"" }}</p>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Previous organisation' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.original_organisation|default_if_none:"" }}</p>
       </div>
     </div>
 
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'New organisation' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.organisation }}</p>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'New organisation' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.organisation }}</p>
       </div>
     </div>
-    <div class="form-group">
-      <label class="col-form-label">{% translate 'Message' %}</label>
-      <div class="g10f-form-control"><p class="form-control-plaintext">{{ organisationchange.message }}</p></div>
+    <div class="row mb-3">
+      <label class="col-sm-3 col-form-label">{% translate 'Message' %}</label>
+      <div class="col-sm-9"><p class="form-control-plaintext">{{ organisationchange.message }}</p></div>
     </div>
 
     {% if organisationchange.is_open %}
-      <div class="form-group">
-        <div class="g10f-form-control_lg">
+      <div class="row mb-3">
+        <div class="col-12">
           {% block submit_group %}
             <button type="submit" class="btn btn-secondary" name="_delete">{% translate 'Deny change' %}</button>
             <button type="submit" class="btn btn-primary">{% translate 'Accept change' %}</button>

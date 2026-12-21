@@ -6,7 +6,7 @@
     <th scope="col" {{ header.class_attrib }}>
       {% if header.sortable %}
         {% if header.sort_priority > 0 %}
-          <div class="sortoptions pull-right">
+          <div class="sortoptions float-end">
             <a class="sortremove" href="{{ header.url_remove }}" title="{% translate "Remove from sorting" %}"><i class="bi bi-x-circle"></i></a>
             {% if num_sorted_fields > 1 %}
               <span class="sortpriority"

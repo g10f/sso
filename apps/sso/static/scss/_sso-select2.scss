@@ -1,0 +1,5 @@
+// The stylesheet for the select2 widget, for select2.scss and the themes (imported like _sso-base.scss).
+@import "sso-configuration";
+
+@import "select2/src/scss/core";
+@import "select2-bootstrap-5/include-all";

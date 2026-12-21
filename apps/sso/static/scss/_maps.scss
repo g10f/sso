@@ -1,20 +1,7 @@
-// scss-docs-start form-validation-states
-$g10f-form-validation-states: (
-  "success": (
-    "color": $form-feedback-valid-color,
-    "icon": $form-feedback-icon-valid
-  ),
-  "error": (
-    "color": $form-feedback-invalid-color,
-    "icon": $form-feedback-icon-invalid
-  )
-);
-
+// The theme colors brand and brand-light in addition to Bootstrap's (bg-brand, btn-brand, border-brand, ...)
 $brand-colors: (
-  "error": $danger,
   "brand": $brand,
   "brand-light": $brand-light,
-  "default": $gray-300,
 );
 
 $theme-colors: map-merge($theme-colors, $brand-colors);

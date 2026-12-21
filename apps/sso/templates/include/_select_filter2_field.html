@@ -1,11 +1,11 @@
 {% load i18n form %}
 {% if field|length %}
-  <div class="form-group {% if field.errors %}has-error{% endif %}">
-    <div class="g10f-form-control_lg">
+  <div class="row mb-3">
+    <div class="col-12">
       {{ field }}
-      {% if field.help_text or field.errors %}
-        <div class="form-text mb-1">{{ field.help_text }} {% for error in field.errors %}{{ error }} {% endfor %}</div>
-      {% endif %}
+      {% if field.errors %}
+        <div class="invalid-feedback d-block" id="{{ field.auto_id }}_error">{% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}{% if field.help_text %}
+        <div class="form-text mb-1" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
     </div>
   </div>
 {% endif %}

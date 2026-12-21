@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'organisations:organisationcountry_list' %}">{% translate 'Countries' %}</a></li>
-    <li class="active">{% translate 'Country Details' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:organisationcountry_list' %}">{% translate 'Countries' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Country Details' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -71,8 +71,8 @@
 
   <br>
 
-  <div class="form-group">
-    <div class="g10f-form-control_lg">
+  <div class="row mb-3">
+    <div class="col-12">
       {% block submit_group %}
         {% if perms.organisations.change_organisationcountry and has_country_access %}
           <a class="btn btn-primary" href="{% url 'organisations:organisationcountry_update' object.uuid.hex %}">{% translate 'Edit' %}</a>

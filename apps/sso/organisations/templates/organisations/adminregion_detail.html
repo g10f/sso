@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'organisations:adminregion_list' %}">{% translate 'Regions' %}</a></li>
-    <li class="active">{% translate 'Region Details' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:adminregion_list' %}">{% translate 'Regions' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Region Details' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -58,8 +58,8 @@
   {% endif %}
   <br>
 
-  <div class="form-group">
-    <div class="g10f-form-control_lg">
+  <div class="row mb-3">
+    <div class="col-12">
       {% block submit_group %}
         {% if perms.organisations.change_adminregion and has_region_access %}
           <a class="btn btn-primary" href="{% url 'organisations:adminregion_update' object.uuid.hex %}">{% translate 'Edit' %}</a>

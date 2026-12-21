@@ -105,7 +105,7 @@ class AccountsSeleniumTests(SSOSeleniumTests):
         self.selenium.get('%s%s' % (self.live_server_url, confirmation_url))
         self.wait_page_loaded()
         # we should find an error
-        self.selenium.find_element(by=By.XPATH, value='//div[@class="alert alert-error"]')
+        self.selenium.find_element(by=By.XPATH, value='//div[@class="alert alert-danger"]')
 
     def test_self_add_useremail(self):
         self.login(username='GunnarScherf', password='gsf')
@@ -228,7 +228,7 @@ class AccountsSeleniumTests(SSOSeleniumTests):
         self.selenium.find_element(by=By.NAME, value="email").send_keys('gunnar@g10f.de')
         self.submit_form()
 
-        self.assertEqual(len(self.selenium.find_elements(by=By.CLASS_NAME, value="alert-error")), 0)
+        self.assertEqual(len(self.selenium.find_elements(by=By.CLASS_NAME, value="alert-danger")), 0)
 
         path = self.get_url_path_from_mail()
 
@@ -247,7 +247,7 @@ class AccountsSeleniumTests(SSOSeleniumTests):
         self.selenium.find_element(by=By.NAME, value="email").send_keys('gunnar@g10f.de')
         self.submit_form()
 
-        self.assertEqual(len(self.selenium.find_elements(by=By.CLASS_NAME, value="alert-error")), 0)
+        self.assertEqual(len(self.selenium.find_elements(by=By.CLASS_NAME, value="alert-danger")), 0)
 
         path = self.get_url_path_from_mail()
 

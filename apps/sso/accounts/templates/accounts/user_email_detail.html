@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'accounts:profile' %}">{% translate 'My Account' %}</a></li>
-    <li class="active">{% translate 'Email addresses' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:profile' %}">{% translate 'My Account' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Email addresses' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -53,11 +53,11 @@
       {% if user.useremail_set.all|length < max_email_adresses %}
         <tr>
           {% with field=form.email %}
-            <td class="{% if field.errors %}has-error{% endif %}">
+            <td class="">
               {{ field }}
-              {% if field.help_text or field.errors %}
-                <div class="form-text">{{ field.help_text }} {% for error in field.errors %}
-                  {{ error }} {% endfor %}</div>{% endif %}
+              {% if field.errors %}
+                <div class="invalid-feedback d-block" id="{{ field.auto_id }}_error">{% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}{% if field.help_text %}
+                <div class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
             </td>
           {% endwith %}
           <td>
@@ -69,8 +69,8 @@
     </table>
 
     {% if redirect_uri %}
-      <div class="form-group">
-        <div class="g10f-form-control">
+      <div class="row mb-3">
+        <div class="col-sm-9">
           <a class="btn btn-secondary" href="{{ redirect_uri }}">{% translate 'Back' %}</a>
         </div>
       </div>

@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'auth:mfa-detail' %}">{% translate 'Security' %}</a></li>
-    <li class="active">{% translate 'Authenticator App Setup' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'auth:mfa-detail' %}">{% translate 'Security' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Authenticator App Setup' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -28,7 +28,7 @@
         <img src="{{ qr_code }}" alt="QR Code"/>{% endblocktranslate %}</li>
       <li>
         {% translate 'Or enter the following code manually in the Authenticator App (whitespace will be ignored):' %}
-        <div class="g10f-form-control">
+        <div>
           <p class="form-control-plaintext">{{ form.b32key_formatted }}</p>
         </div>
       </li>
@@ -39,8 +39,8 @@
     {% include 'include/_field.html' with field=form.token %}
     {% include 'include/_field.html' with field=form.name %}
 
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         <button type="submit" class="btn btn-primary">{% translate 'Save' %}</button>
       </div>
     </div>

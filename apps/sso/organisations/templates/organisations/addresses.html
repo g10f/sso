@@ -29,9 +29,9 @@
       {% endif %}
 
       {# Geocoding button, only active for address_type physical #}
-      <div class="form-group geocode {% if inline_form.instance.address_type != 'physical' %}hidden{% endif %}">
-        <label class="col-form-label"></label>
-        <div class="g10f-form-control">
+      <div class="row mb-3 geocode {% if inline_form.instance.address_type != 'physical' %}hidden{% endif %}">
+        <label class="col-sm-3 col-form-label"></label>
+        <div class="col-sm-9">
           <button data-loading-text="{% translate 'Loading data ...' %}" class="btn btn-info geocode" type="button">{% translate 'Geocode address' %}</button>
           <div class="form-text">{% translate 'Update the geographic coordinates from address data.' %}</div>
           <div id="{{ formset.prefix }}-{% if not forloop.last %}{{ forloop.counter0 }}{% else %}__prefix__{% endif %}-js_message"></div>

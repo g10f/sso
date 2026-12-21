@@ -5,10 +5,10 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'organisations:organisation_list' %}">{% translate 'Organisations' %}</a></li>
-    <li><a href="{% url 'organisations:organisation_detail' object.uuid.hex %}">{{ object.name }}</a></li>
-    <li class="active">{% translate 'Update Picture' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:organisation_list' %}">{% translate 'Organisations' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'organisations:organisation_detail' object.uuid.hex %}">{{ object.name }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Update Picture' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -21,8 +21,8 @@
       {% include formset.form.template %}
     {% endfor %}
 
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         {% block submit_group %}
           <button type="submit" class="btn btn-secondary" name="_continue">{% translate 'Save and continue editing' %}</button>
           <button type="submit" class="btn btn-primary">{% translate 'Save' %}</button>

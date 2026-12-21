@@ -6,9 +6,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'accounts:app_admin_user_list' %}">{% translate 'Roles' %}</a></li>
-    <li class="active">{% translate 'Change User' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:app_admin_user_list' %}">{% translate 'Roles' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Change User' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -42,8 +42,8 @@
     {% include 'include/_select_filter2_field.html' with field=form.role_profiles %}
     {% include 'include/_select_filter2_field.html' with field=form.application_roles %}
 
-    <div class="form-group">
-      <div class="g10f-form-control_lg">
+    <div class="row mb-3">
+      <div class="col-12">
         <button type="submit" class="btn btn-secondary" name="_continue">{% translate 'Save and continue editing' %}</button>
         <button type="submit" class="btn btn-primary">{% translate 'Save' %}</button>
       </div>

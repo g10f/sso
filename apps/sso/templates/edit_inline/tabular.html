@@ -48,13 +48,13 @@
           </td>
           {% for field in form.visible_fields %}
             {% if field.name != "DELETE" %}
-              <td{% if field.name %} class="field-{{ field.name }}{% if field.errors %} has-error{% endif %}"{% endif %}>
+              <td{% if field.name %} class="field-{{ field.name }}"{% endif %}>
                 {% if field.is_readonly %}
                   <p>{{ field.contents }}</p>
                 {% else %}
-                  <div class="g10f-form-control">{{ field }}
-                    {% if field.help_text or field.errors %}
-                      <div class="form-text">{% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}
+                  <div>{{ field }}
+                    {% if field.errors %}
+                      <div class="invalid-feedback d-block" id="{{ field.auto_id }}_error">{% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}
                   </div>
                 {% endif %}
               </td>
@@ -62,8 +62,8 @@
           {% endfor %}
           {% if formset.can_delete %}
             <td class="delete">{% if form.fields.id.initial %}
-              <div class="g10f-form-control">
-                <div class="checkbox">{{ form.DELETE }}</div>
+              <div>
+                <div class="form-check">{{ form.DELETE }}</div>
               </div>{% endif %}</td>
           {% endif %}
         </tr>

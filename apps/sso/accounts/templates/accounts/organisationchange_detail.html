@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'accounts:profile' %}">{% translate 'My Account' %}</a></li>
-    <li class="active">{% translate 'Update My Organisation' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:profile' %}">{% translate 'My Account' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Update My Organisation' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -36,8 +36,8 @@
 
   <br>
 
-  <div class="form-group">
-    <div class="g10f-form-control_lg">
+  <div class="row mb-3">
+    <div class="col-12">
       {% block submit_group %}
         {% if redirect_uri %}<a class="btn btn-secondary" href="{{ redirect_uri }}">{% translate 'Back' %}</a>{% endif %}
         <a class="btn btn-secondary" href="{{ update_url }}" role="button">{% translate 'Edit organisation change' %}</a>

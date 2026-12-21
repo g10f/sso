@@ -1,8 +1,8 @@
 {% load i18n %}
-<div class="form-group">
-  <label class="col-form-label">{{ field.label }}</label>
+<div class="row mb-3">
+  <label class="col-sm-3 col-form-label">{{ field.label }}</label>
 
-  <div class="g10f-form-control">
+  <div class="col-sm-9">
     <p class="form-control-plaintext">{{ field.value|default:"---" }}</p>
     {% if user.organisationchange_set.open %}
       <a class="btn btn-warning" href="{% url 'accounts:organisationchange_me' %}" role="button">

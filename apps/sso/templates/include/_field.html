@@ -1,8 +1,8 @@
 {% if field %}
-<div class="form-group {% if field.errors %}has-error{% endif %} {% if field.is_hidden %}g10f-honeypot{% endif %}">
-  <label class="col-form-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}*{% endif %}</label>
-  <div class="g10f-form-control">
-      {{ field }}{% if field.help_text or field.errors %}<div class="form-text">{{ field.help_text }} {% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}
+<div class="row mb-3 {% if field.is_hidden %}g10f-honeypot{% endif %}">
+  <label class="col-sm-3 col-form-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}*{% endif %}</label>
+  <div class="col-sm-9">
+      {{ field }}{% if field.errors %}<div class="invalid-feedback d-block" id="{{ field.auto_id }}_error">{% for error in field.errors %}{{ error }} {% endfor %}</div>{% endif %}{% if field.help_text %}<div class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
   </div>
 </div>
 {% endif %}

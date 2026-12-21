@@ -80,10 +80,10 @@
     function address_type_changed($select_element) {
         var formset_prefix = $select_element.parents(".dynamic-organisationaddress_set").attr("id");
         if ($select_element.val() != "physical") {
-            $("#" + formset_prefix).find("div.form-group.geocode").addClass("hidden");
+            $("#" + formset_prefix).find("div.geocode").addClass("hidden");
 
         } else {
-            $("#" + formset_prefix).find("div.form-group.geocode").removeClass("hidden");
+            $("#" + formset_prefix).find("div.geocode").removeClass("hidden");
         }
     }
 

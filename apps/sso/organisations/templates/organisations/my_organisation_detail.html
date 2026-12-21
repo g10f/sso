@@ -3,8 +3,8 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li class="active">{% translate 'My Organisation' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'My Organisation' %}</li>
   </ol>
 {% endblock breadcrumb %}
 

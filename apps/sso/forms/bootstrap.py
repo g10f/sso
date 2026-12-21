@@ -7,21 +7,16 @@ from django.utils.translation import gettext_lazy as _
 from django_recaptcha.widgets import ReCaptchaV2Checkbox
 
 
-def add_class_to_css_class(classes, new_class):
-    new_class = new_class.strip()
-    if new_class:
-        # Turn string into list of classes
-        classes = classes.split(" ")
-        # Strip whitespace
-        classes = [c.strip() for c in classes]
-        # Remove empty elements
-        classes = list(filter(None, classes))
-        # Test for existing
-        if new_class not in classes:
-            classes.append(new_class)
-            # Convert to string
-        classes = " ".join(classes)
-    return classes
+def add_class_to_css_class(classes, new_classes):
+    """
+    Return the class string `classes` with the classes of `new_classes` (one or more, separated by blanks) added,
+    each only once and in their order.
+    """
+    result = classes.split()
+    for new_class in new_classes.split():
+        if new_class not in result:
+            result.append(new_class)
+    return " ".join(result)
 
 
 def add_class_to_attr(attrs, new_class):
@@ -82,12 +77,19 @@ class ImageWidget(forms.ClearableFileInput):
         super().__init__(new_attrs, **kwargs)
 
 
-class RadioSelect(forms.widgets.RadioSelect):
+class CheckInputMixin:
+    # form-check-input is set in the attrs and not in the template, so that the class attribute exists only once and
+    # BootstrapBoundField can add is-invalid to it. The attrs are passed on to every option of a multiple choice.
+    def __init__(self, attrs=None, *args, **kwargs):
+        super().__init__(add_class_to_attr(attrs, 'form-check-input'), *args, **kwargs)
+
+
+class RadioSelect(CheckInputMixin, forms.widgets.RadioSelect):
     template_name = 'bootstrap/forms/widgets/checkbox_select_multiple.html'
     option_template_name = 'django/forms/widgets/checkbox_option.html'
 
 
-class CheckboxSelectMultiple(forms.widgets.CheckboxSelectMultiple):
+class CheckboxSelectMultiple(CheckInputMixin, forms.widgets.CheckboxSelectMultiple):
     template_name = 'bootstrap/forms/widgets/checkbox_select_multiple.html'
 
 
@@ -178,7 +180,7 @@ class SelectMultipleWithCurrently(SelectMultiple):
         return html
 
 
-class CheckboxInput(forms.CheckboxInput):
+class CheckboxInput(CheckInputMixin, forms.CheckboxInput):
     # overridden 'django/forms/widgets/checkbox.html' template
     template_name = 'bootstrap/forms/widgets/checkbox.html'
 

@@ -5,7 +5,7 @@
 {% block breadcrumb %}
   {% if user.is_authenticated %}
     <ol class="breadcrumb">
-      <li class="active">{% translate 'Home' %}</li>
+      <li class="breadcrumb-item active" aria-current="page">{% translate 'Home' %}</li>
     </ol>
   {% endif %}
 {% endblock breadcrumb %}
@@ -39,7 +39,7 @@
           <a class="btn btn-lg btn-primary" href="{{ login_url }}">{% translate 'To login' %}</a>
           {% if registration_register_url and registration_open %}
             {% blocktranslate %}New at {{ site_name }}?{% endblocktranslate %}
-            <a class="btn btn-lg btn-default" href="{{ registration_register_url }}">{% translate 'Register' %}</a>
+            <a class="btn btn-lg btn-secondary" href="{{ registration_register_url }}">{% translate 'Register' %}</a>
           {% endif %}
         </div>
       </section>

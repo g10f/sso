@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'accounts:application_list' %}">{% translate 'Applications' %}</a></li>
-    <li><a href="{% url 'accounts:application_detail' form.initial.application.uuid.hex %}">{{ form.initial.application.title }}</a></li>
-    <li class="active">{% translate 'Create Client' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:application_list' %}">{% translate 'Applications' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:application_detail' form.initial.application.uuid.hex %}">{{ form.initial.application.title }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Create Client' %}</li>
   </ol>
 {% endblock breadcrumb %}

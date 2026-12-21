@@ -35,8 +35,8 @@
       {% include 'include/_field.html' with field=form.organisation %}
       {% include 'include/_field.html' with field=form.message %}
 
-      <div class="form-group">
-        <div class="col-sm-offset-3 col-sm-9">
+      <div class="row mb-3">
+        <div class="offset-sm-3 col-sm-9">
           {% block submit_group %}
             <button type="submit" class="btn btn-primary">{% translate 'Request extended access' %}</button>
             {% if redirect_uri %}

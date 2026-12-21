@@ -5,8 +5,8 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li class="active">{% translate 'Security' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Security' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -58,7 +58,7 @@
                 {{ object.name }}
               </td>
               <td>
-                <a class="btn btn-default"
+                <a class="btn btn-secondary"
                    href="{% url 'auth:mfa-update' object.id %}{% if query_string %}?{{ query_string }}{% endif %}"
                    role="button">{% translate 'Edit' %}</a>
                 <button class="btn btn-danger" type="submit" name="delete"
@@ -81,7 +81,7 @@
       {% if user.sso_auth_profile.is_otp_enabled %}
         <button class="btn btn-danger" type="submit" name="is_otp_enabled"
                 value="false">{% translate "Disable 2-step verification" %}</button>{% else %}
-        <button class="btn btn-default" type="submit" name="is_otp_enabled"
+        <button class="btn btn-secondary" type="submit" name="is_otp_enabled"
                 value="true">{% translate "Enable 2-step verification" %}</button>
       {% endif %}
     {% endif %}

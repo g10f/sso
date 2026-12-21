@@ -1,14 +1,14 @@
-$font-size-base: .875rem;
-$brand: #003366;
-$brand-light: #009ee0;
-$brand-red:#e10000;
-$primary: $brand;
-$default: #dee2e6;
+// The g10f look. Every value is a !default: a theme sets its own values before it imports _sso-base.scss (see
+// there), and the values derived below (sidebar icons, subtle colors) then follow the colors of the theme.
+$font-size-base: .875rem !default;
+$brand: #003366 !default;
+$brand-light: #009ee0 !default;
+$primary: $brand !default;
 
-$link-color: $brand-light;
+$link-color: $brand-light !default;
 
-$link-decoration: none;
-$link-hover-decoration: underline;
+$link-decoration: none !default;
+$link-hover-decoration: underline !default;
 
 $sidebar-icon-color:                tint-color($primary, 40%) !default;
 $sidebar-icon-active-color:         tint-color($primary, 70%) !default;
@@ -18,24 +18,18 @@ $sidebar-button-active-icon:        url("data:image/svg+xml,<svg xmlns='http://w
 
 $brand-text-emphasis:               shade-color($brand, 60%) !default;
 $brand-light-text-emphasis:         shade-color($brand-light, 60%) !default;
-$default-text-emphasis:             shade-color($default, 60%) !default;
 
 $brand-bg-subtle:                   tint-color($brand, 80%) !default;
 $brand-light-bg-subtle:             tint-color($brand-light, 80%) !default;
-$default-bg-subtle:                 tint-color($default, 80%) !default;
 
 $brand-border-subtle:               tint-color($brand, 60%) !default;
 $brand-light-border-subtle:         tint-color($brand-light, 60%) !default;
-$default-border-subtle:             tint-color($default, 60%) !default;
 
 $brand-text-emphasis-dark:          tint-color($brand, 40%) !default;
 $brand-light-text-emphasis-dark:    tint-color($brand-light, 40%) !default;
-$default-text-emphasis-dark:        tint-color($default, 40%) !default;
 
 $brand-bg-subtle-dark:              shade-color($brand, 80%) !default;
 $brand-light-bg-subtle-dark:        shade-color($brand-light, 80%) !default;
-$default-bg-subtle-dark:            shade-color($default, 80%) !default;
 
 $brand-border-subtle-dark:          shade-color($brand, 40%) !default;
 $brand-light-border-subtle-dark:    shade-color($brand-light, 40%) !default;
-$default-border-subtle-dark:        shade-color($default, 40%) !default;

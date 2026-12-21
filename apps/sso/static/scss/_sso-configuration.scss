@@ -1,0 +1,14 @@
+// The Sass configuration of the SSO: Bootstrap's variables, maps and mixins with the values of the SSO
+// (_variables.scss) and the extra theme colors brand and brand-light (_maps.scss, _colors.scss).
+// Bootstrap's functions and the variables of a theme must be imported before this file.
+@import "variables";
+
+@import "bootstrap/scss/variables";
+@import "bootstrap/scss/variables-dark";
+
+@import "maps";
+
+@import "bootstrap/scss/maps";
+@import "bootstrap/scss/mixins";
+
+@import "colors";

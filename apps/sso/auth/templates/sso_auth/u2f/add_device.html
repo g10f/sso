@@ -12,9 +12,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'auth:mfa-detail' %}">{% translate 'Security' %}</a></li>
-    <li class="active">{% translate 'Security Key Setup' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'auth:mfa-detail' %}">{% translate 'Security' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Security Key Setup' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -35,8 +35,8 @@
 {#    {% include 'include/_field.html' with field=form.state %}#}
 {#    {% include 'include/_field.html' with field=form.u2f_response %}#}
 {#    {% include 'include/_field.html' with field=form.u2f_request %}#}
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         <button type="button" class="btn btn-primary start-registration">{% translate 'Start Registration' %}</button>
 {#        <button type="submit" class="btn btn-primary hidden">{% translate 'Submit' %}</button>#}
         <a class="btn btn-secondary" href="{{ cancel_url }}">{% translate 'Cancel' %}</a>

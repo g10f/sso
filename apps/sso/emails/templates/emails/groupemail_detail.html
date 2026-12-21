@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'emails:groupemail_list' %}">{% translate 'Emails' %}</a></li>
-    <li class="active">{{ object.name }}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'emails:groupemail_list' %}">{% translate 'Emails' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ object.name }}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -47,8 +47,8 @@
     {% endfor %}
   {% endif %}
   <br>
-  <div class="form-group">
-    <div class="g10f-form-control_lg">
+  <div class="row mb-3">
+    <div class="col-12">
       {% block submit_group %}
 
         {% if perms.emails.change_groupemail %}

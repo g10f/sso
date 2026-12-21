@@ -5,9 +5,9 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'access_requests:extend_access_list' %}">{% translate 'Request extended access list' %}</a></li>
-    <li><a href="{% url 'access_requests:extend_access_accept' form.instance.pk %}">{{ form.instance.user }}</a></li>
-    <li class="active">{{ action_breadcrumb }}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'access_requests:extend_access_list' %}">{% translate 'Request extended access list' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'access_requests:extend_access_accept' form.instance.pk %}">{{ form.instance.user }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ action_breadcrumb }}</li>
   </ol>
 {% endblock breadcrumb %}

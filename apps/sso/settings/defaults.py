@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import UUID
 from warnings import filterwarnings
 
+from django.contrib.messages import constants as message_constants
 from django.urls import reverse_lazy
 from django.utils.translation import pgettext_lazy
 
@@ -145,7 +146,11 @@ SERVER_EMAIL = os.getenv('SERVER_EMAIL', 'root@localhost')
 EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost')
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
 
-FORM_RENDERER = 'django.forms.renderers.TemplatesSetting'
+# TemplatesSetting with a BoundField that marks fields with errors with Bootstrap's is-invalid
+FORM_RENDERER = 'sso.forms.renderers.BootstrapFormRenderer'
+
+# Bootstrap has no alert-error: messages of level ERROR get the tag "danger" (include/_messages.html)
+MESSAGE_TAGS = {message_constants.ERROR: 'danger'}
 
 ADMINS = (
     ('Gunnar Scherf', 'gunnar.scherf@gmail.com'),

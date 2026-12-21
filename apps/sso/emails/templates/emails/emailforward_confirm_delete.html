@@ -5,10 +5,10 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'emails:groupemail_list' %}">{% translate 'Emails' %}</a></li>
-    <li><a href="{% url 'emails:groupemail_detail' uuid %}">{{ object.email.groupemail_set.first.name }}</a></li>
-    <li class="active">{% translate 'Delete email forwarding' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'emails:groupemail_list' %}">{% translate 'Emails' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'emails:groupemail_detail' uuid %}">{{ object.email.groupemail_set.first.name }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Delete email forwarding' %}</li>
   </ol>
 {% endblock breadcrumb %}
 

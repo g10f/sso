@@ -1,7 +1,7 @@
 {% load i18n thumbnail %}
-<div class="form-group">
-  <label class="col-form-label">{% translate 'picture' %}</label>
-  <div class="g10f-form-control">
+<div class="row mb-3">
+  <label class="col-sm-3 col-form-label">{% translate 'picture' %}</label>
+  <div class="col-sm-9">
     {% if field %}
       {% thumbnail field "480x480" crop="center" as im %}
         <img class="rounded" src="{{ im.url }}" width="{% widthratio im.width 100 50 %}" height="{% widthratio im.height 100 50 %}" alt="{{ field.name }}">{% endthumbnail %}

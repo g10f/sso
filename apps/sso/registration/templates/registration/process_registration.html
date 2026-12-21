@@ -5,10 +5,10 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li><a href="{% url 'registration:user_registration_list' %}">{% translate 'User Registration List' %}</a></li>
-    <li><a href="{% url 'registration:update_user_registration' form.instance.pk %}">{{ form.instance }}</a></li>
-    <li class="active">{{ action_breadcrumb }}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'registration:user_registration_list' %}">{% translate 'User Registration List' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'registration:update_user_registration' form.instance.pk %}">{{ form.instance }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ action_breadcrumb }}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -24,8 +24,8 @@
     {% include 'include/_form_boilerplate.html' %}
 
     {% include 'include/_form_snippet.html' %}
-    <div class="form-group">
-      <div class="g10f-form-submit">
+    <div class="row mb-3">
+      <div class="offset-sm-3 col-sm-9">
         <button class="btn btn-primary">{{ action_txt }}</button>
         {% translate 'or' %}
         <a class="btn btn-secondary" href="{% url 'registration:update_user_registration' form.instance.pk %}">{% translate 'Cancel' %}</a>

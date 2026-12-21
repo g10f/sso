@@ -5,8 +5,8 @@
 
 {% block breadcrumb %}
   <ol class="breadcrumb">
-    <li><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
-    <li class="active">{% translate 'Device sign-in' %}</li>
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% translate 'Device sign-in' %}</li>
   </ol>
 {% endblock breadcrumb %}
 
@@ -24,7 +24,7 @@
       {% csrf_token %}
       <input type="hidden" name="user_code" value="{{ user_code }}">
       <button type="submit" name="approve" class="btn btn-primary">{% translate 'Confirm' %}</button>
-      <button type="submit" name="deny" class="btn btn-default">{% translate 'Deny' %}</button>
+      <button type="submit" name="deny" class="btn btn-secondary">{% translate 'Deny' %}</button>
     </form>
   {% else %}
     {% if error %}
