@@ -1,4 +1,4 @@
-{% load i18n thumbnail %}
+{% load i18n thumbnail navigation %}
 {% comment %}
   The navigation bar of the SSO. A theme changes it by extending it (extends "include/global_navigation.html") in its own
   include/global_navigation.html and these blocks:
@@ -54,23 +54,23 @@
         {% if user.is_authenticated %}
           {% comment %}
             The apps of the user behind one icon, as in the apps connected to the SSO: the bar keeps room for the
-            navigation of the app itself, and the name on the left says which app the user is in.
+            navigation of the app itself, and the name on the left says which app the user is in. The SSO itself is
+            not in the list, without other apps there is no menu (navigation_apps).
           {% endcomment %}
-          {% with user_apps=user.get_global_navigation_urls %}
-            {% if user_apps %}
-              <li class="nav-item dropdown">
-                <a class="nav-link" href="#" id="navbarAppsDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false"
-                   title="{% translate 'Applications' %}" aria-label="{% translate 'Applications' %}">
-                  <i class="bi bi-grid-3x3-gap-fill"></i>
-                </a>
-                <ul class="dropdown-menu" aria-labelledby="navbarAppsDropdown">
-                  {% for app in user_apps %}
-                    <li><a class="dropdown-item" href="{{ app.url }}">{{ app.title }}</a></li>
-                  {% endfor %}
-                </ul>
-              </li>
-            {% endif %}
-          {% endwith %}
+          {% navigation_apps as user_apps %}
+          {% if user_apps %}
+            <li class="nav-item dropdown">
+              <a class="nav-link" href="#" id="navbarAppsDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false"
+                 title="{% translate 'Applications' %}" aria-label="{% translate 'Applications' %}">
+                <i class="bi bi-grid-3x3-gap-fill"></i>
+              </a>
+              <ul class="dropdown-menu" aria-labelledby="navbarAppsDropdown">
+                {% for app in user_apps %}
+                  <li><a class="dropdown-item" href="{{ app.url }}">{{ app.title }}</a></li>
+                {% endfor %}
+              </ul>
+            </li>
+          {% endif %}
           {% block app_navigation %}{% endblock %}
         {% endif %}
       </ul>

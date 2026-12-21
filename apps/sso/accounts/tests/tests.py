@@ -52,6 +52,27 @@ class AccountsTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, f'<code class="user-select-all">{application.uuid.hex}</code>', html=True)
 
+    def test_application_form_shows_global_navigation(self):
+        result = self.client.login(username='GlobalAdmin', password='secret007')
+        self.assertEqual(result, True)
+
+        application = Application.objects.first()
+        response = self.client.get(reverse('accounts:application_update', kwargs={'uuid': application.uuid.hex}))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'name="global_navigation"')
+
+    def test_application_form_switches_global_navigation_off(self):
+        from sso.accounts.forms.application import ApplicationForm
+        application = Application.objects.filter(global_navigation=True).first()
+        user = get_user_model().objects.get(username='GlobalAdmin')
+        # an unchecked checkbox is not sent at all
+        form = ApplicationForm({'title': application.title, 'url': application.url, 'is_active': 'on'},
+                               instance=application, user=user)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        application.refresh_from_db()
+        self.assertFalse(application.global_navigation)
+
     def test_app_admin_update_user(self):
         result = self.client.login(username='ApplicationAdmin', password='gsf')
         self.assertEqual(result, True)

@@ -27,13 +27,14 @@ def add_app_admin_group(user):
 class ApplicationForm(BaseForm):
     class Meta:
         model = Application
-        fields = ('title', 'url', 'notes', 'is_active', 'is_internal')
+        fields = ('title', 'url', 'notes', 'is_active', 'is_internal', 'global_navigation')
         widgets = {
             'title': bootstrap.TextInput(attrs={'size': 50}),
             'notes': bootstrap.Textarea(attrs={'rows': '5'}),
             'url': bootstrap.TextInput(attrs={'size': 50}),
             'is_active': bootstrap.CheckboxInput(),
             'is_internal': bootstrap.CheckboxInput(),
+            'global_navigation': bootstrap.CheckboxInput(),
         }
 
     def __init__(self, *args, **kwargs):
