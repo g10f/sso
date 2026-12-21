@@ -8,6 +8,7 @@ from django.contrib.auth import REDIRECT_FIELD_NAME, logout as auth_logout
 from django.contrib.auth import get_user_model, BACKEND_SESSION_KEY
 from django.contrib.sites.shortcuts import get_current_site
 from django.core import signing
+from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
 from django.http import HttpResponseRedirect
 from django.shortcuts import redirect
@@ -30,13 +31,17 @@ from sso.oauth2.models import allowed_hosts, post_logout_redirect_uris, Client
 from sso.oauth2.models import get_oauth2_cancel_url
 from sso.utils.http import HttpPostLogoutRedirect
 from sso.utils.url import get_safe_redirect_uri, REDIRECT_URI_FIELD_NAME, update_url, remove_value_from_url_param
-from throttle.decorators import throttle
+from throttle.decorators import throttle, HttpResponseTooManyRequests, is_throttling_disabled
 
 SALT = 'sso.auth.views.LoginView'
 TWO_FACTOR_PARAM = 'two_factor'
 OIDC_LOGOUT_REDIRECT_FIELD_NAME = 'post_logout_redirect_uri'
 OIDC_ID_TOKEN_HINT = 'id_token_hint'
 OIDC_STATE = 'state'
+# Failed second factor attempts are counted per account: after MAX_FAILED_TOKEN_ATTEMPTS wrong codes the
+# account has to wait until FAILED_TOKEN_ATTEMPTS_DURATION seconds after the first of them have passed.
+MAX_FAILED_TOKEN_ATTEMPTS = 10
+FAILED_TOKEN_ATTEMPTS_DURATION = 300
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +169,37 @@ class TokenView(FormView):
             logger.info(e)
             return redirect(get_safe_login_redirect_url(self.request))
 
+        # The throttle decorator counts per client IP and URL, and every password login creates a new URL.
+        # Without a limit per account, somebody who knows the password could try out the one-time codes.
+        if self.request.method == 'POST' and self.has_too_many_failed_attempts():
+            logger.warning('too many failed second factor attempts for user %s', self.user.pk)
+            return HttpResponseTooManyRequests(
+                'Too many failed attempts. Please wait a few minutes before you try again.')
+
         return super().dispatch(*args, **kwargs)
+
+    def failed_attempts_cache_key(self):
+        return 'sso.auth.failed_token_attempts.%s' % self.user.pk
+
+    def has_too_many_failed_attempts(self):
+        if is_throttling_disabled():
+            return False
+        return cache.get(self.failed_attempts_cache_key(), 0) >= MAX_FAILED_TOKEN_ATTEMPTS
+
+    def count_failed_attempt(self):
+        key = self.failed_attempts_cache_key()
+        # add() only sets the key when it does not exist, so the time window starts with the first failure
+        # and is not extended by later ones; incr() is atomic
+        cache.add(key, 0, FAILED_TOKEN_ATTEMPTS_DURATION)
+        try:
+            cache.incr(key)
+        except ValueError:
+            # the key expired between add() and incr()
+            cache.add(key, 1, FAILED_TOKEN_ATTEMPTS_DURATION)
+
+    def form_invalid(self, form):
+        self.count_failed_attempt()
+        return super().form_invalid(form)
 
     def get_form_class(self):
         self.device_cls = Device.get_subclass(self.kwargs['device_id'])

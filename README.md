@@ -203,7 +203,7 @@ loaded if present and can override anything.
 | `DATABASE_HOST` | `localhost` | Database host |
 | `DATABASE_CONN_MAX_AGE` | `60` | Persistent connection lifetime (without pooling) |
 | `DATABASE_CONN_POOL` | `False` | Enable psycopg connection pooling |
-| `CACHES_LOCATION` | `None` | Memcached location(s), comma-separated |
+| `CACHES_LOCATION` | `None` | Memcached location(s), comma-separated. The throttling and the lock after 10 failed second factor attempts count in the cache: without a shared cache every worker process counts on its own. |
 | `CELERY_BROKER_URL` | `None` | Celery broker URL |
 | `CELERY_BROKER_USE_SSL` | `True` | Use SSL for the Celery broker |
 | `CELERY_TASK_DEFAULT_QUEUE_TYPE` | `classic` | RabbitMQ type of the task queue: `classic` or `quorum` (replicated; also turns on publisher confirms and a topic exchange) |

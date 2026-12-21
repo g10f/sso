@@ -1368,3 +1368,87 @@ class DeviceCodeGrantDisabledTests(OAuth2BaseTestCase):
             self.assertTrue(response.json()['device_authorization_endpoint'].endswith(
                 reverse('oauth2:device_authorization')))
             self.assertIn('urn:ietf:params:oauth:grant-type:device_code', response.json()['grant_types_supported'])
+
+
+class InvalidClientInputTests(OAuth2BaseTestCase):
+    """
+    Invalid input of a client is answered with a client error, not with a server error (and a mail to the admins).
+    """
+    _other_client_id = '5614cdb0aa3c48d59828681bd62e1741'
+
+    def jwt_with_unknown_kid(self, kid):
+        # the signature does not matter, the key is looked up by the kid before the signature is verified
+        header = base64.urlsafe_b64encode(json.dumps({'alg': 'RS256', 'typ': 'JWT', 'kid': kid}).encode())
+        payload = base64.urlsafe_b64encode(json.dumps({'sub': 'x'}).encode())
+        return b'.'.join([header.rstrip(b'='), payload.rstrip(b'='), b'c2lnbmF0dXJl']).decode()
+
+    def test_id_token_hint_with_unknown_kid(self):
+        self.client.login(username='GunnarScherf', password='gsf')
+        for kid in ['abc', uuid.uuid4().hex]:
+            response = self.client.get(reverse('oauth2:authorize'), data={
+                'scope': 'openid', 'state': self._state, 'redirect_uri': "http://localhost",
+                'response_type': "code", 'client_id': self._client_id,
+                'id_token_hint': self.jwt_with_unknown_kid(kid)})
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(get_query_dict(response['Location'])['error'], 'login_required')
+
+    def test_introspect_token_with_unknown_kid(self):
+        for kid in ['abc', uuid.uuid4().hex]:
+            response = self.client.post(reverse('oauth2:introspect'), data={
+                'token': self.jwt_with_unknown_kid(kid), 'client_id': self._client_id, 'client_secret': 'geheim'})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'active': False})
+
+    def test_client_id_in_the_body_differs_from_the_authenticated_client(self):
+        authorization = 'Basic %s' % base64.b64encode(b"%s:geheim" % self._client_id.encode()).decode("ascii")
+        for client_id in [self._other_client_id, 'no-uuid']:
+            response = self.client.post(
+                reverse('oauth2:token'),
+                data={'grant_type': 'refresh_token', 'client_id': client_id, 'refresh_token': 'x'},
+                HTTP_AUTHORIZATION=authorization)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.json()['error'], 'invalid_client')
+
+
+class RefreshTokenRevocationTests(OAuth2BaseTestCase):
+    """
+    A refresh token is bound to the password of the user and to the client secret, like the access token.
+    """
+    _offline_client_id = '5614cdb0aa3c48d59828681bd62e1741'
+
+    def get_refresh_token_data(self):
+        code = self.login_and_get_code(client_id=self._offline_client_id,
+                                       scope='openid profile email offline_access')
+        token_response = self.token_request({
+            'grant_type': "authorization_code", 'redirect_uri': "http://localhost", 'client_secret': "geheim",
+            'client_id': self._offline_client_id, 'code': code})
+        self.assertEqual(token_response.status_code, 200)
+        self.logout()
+        return {'grant_type': "refresh_token", 'refresh_token': token_response.json()['refresh_token'],
+                'client_id': self._offline_client_id, 'client_secret': "geheim"}
+
+    def test_refresh_token_is_refused_after_a_password_change(self):
+        token_data = self.get_refresh_token_data()
+        user = get_user_model().objects.get(username='GunnarScherf')
+        user.set_password('a-new-password')
+        user.save()
+
+        response = self.token_request(token_data)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_grant')
+        # the refused request did not use up the token
+        self.assertEqual(RefreshToken.objects.get(token=token_data['refresh_token']).no_tokens_issued, 0)
+
+    def test_refresh_token_is_refused_after_a_client_secret_change(self):
+        token_data = self.get_refresh_token_data()
+        Client.objects.filter(uuid=self._offline_client_id).update(client_secret='new-secret')
+        token_data['client_secret'] = 'new-secret'
+
+        response = self.token_request(token_data)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'invalid_grant')
+
+    def test_refresh_token_works_without_a_change(self):
+        response = self.token_request(self.get_refresh_token_data())
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('refresh_token', response.json())

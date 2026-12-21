@@ -15,6 +15,11 @@ class HttpResponseTooManyRequests(HttpResponse):
     status_code = 403  # maybe 429 is better?
 
 
+def is_throttling_disabled():
+    # used by the browser tests
+    return os.environ.get('THROTTLING_DISABLED', 'False').lower() in ('true', '1', 't')
+
+
 def throttle(method='POST', duration=15, max_calls=1, response=None, key_fields=None):
     """
     This decorator is based on Django snippet #1573 code that
@@ -44,7 +49,7 @@ def throttle(method='POST', duration=15, max_calls=1, response=None, key_fields=
 
         @wraps(func)
         def inner(request, *args, **kwargs):
-            if request.method == method and not os.environ.get('THROTTLING_DISABLED', 'False').lower() in ('true', '1', 't'):
+            if request.method == method and not is_throttling_disabled():
                 # Determine the real client IP via ipware instead of trusting the
                 # raw X-Forwarded-For header. Set SSO_THROTTLE_PROXY_COUNT to the
                 # number of trusted reverse proxies so a client cannot spoof

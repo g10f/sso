@@ -376,3 +376,43 @@ class TOTPLoginTests(TestCase):
         response = self.client.post(token_url, {'otp_token': 'abcdef'})
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'One-time code does not match.')
+
+    def post_wrong_codes(self, count):
+        # Every password login creates a new token url, so a counter per url would start again with each login.
+        # Two logins are enough to show that, more of them would run into the throttle of the login itself.
+        statuses = []
+        first_half = count // 2
+        for codes_per_login in [first_half, count - first_half]:
+            token_url = self.login_with_password()
+            for i in range(codes_per_login):
+                statuses.append(self.client.post(token_url, {'otp_token': 'abcdef'}).status_code)
+        return statuses
+
+    def test_too_many_wrong_codes_lock_the_second_factor_of_the_account(self):
+        from sso.auth.views import MAX_FAILED_TOKEN_ATTEMPTS
+        self.assertEqual(self.post_wrong_codes(MAX_FAILED_TOKEN_ATTEMPTS), [200] * MAX_FAILED_TOKEN_ATTEMPTS)
+        # even with a new login the next code is not checked, and neither is a correct one
+        token_url = self.login_with_password()
+        self.assertEqual(self.client.post(token_url, {'otp_token': 'abcdef'}).status_code, 403)
+        with patch_now(FIXED_TIME):
+            response = self.client.post(token_url, {'otp_token': rfc6238_code(self.device.bin_key, FIXED_TIME)})
+        self.assertEqual(response.status_code, 403)
+        # the form itself is still shown
+        self.assertEqual(self.client.get(token_url).status_code, 200)
+
+    def test_lock_ends_when_the_time_window_is_over(self):
+        from sso.auth.views import MAX_FAILED_TOKEN_ATTEMPTS
+        self.post_wrong_codes(MAX_FAILED_TOKEN_ATTEMPTS)
+        # the counter lives in the cache and expires there
+        cache.clear()
+        token_url = self.login_with_password()
+        with patch_now(FIXED_TIME):
+            response = self.client.post(token_url, {'otp_token': rfc6238_code(self.device.bin_key, FIXED_TIME)})
+        self.assertEqual(response.status_code, 302)
+
+    def test_a_few_wrong_codes_do_not_lock(self):
+        self.post_wrong_codes(3)
+        token_url = self.login_with_password()
+        with patch_now(FIXED_TIME):
+            response = self.client.post(token_url, {'otp_token': rfc6238_code(self.device.bin_key, FIXED_TIME)})
+        self.assertEqual(response.status_code, 302)

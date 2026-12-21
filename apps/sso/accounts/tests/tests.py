@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.test import TestCase, override_settings
 from django.utils.timezone import now
 from sso.accounts.models import Application, OrganisationChange
+from sso.oauth2.models import Client
 from sso.organisations.models import Organisation, OrganisationCountry
 from sso.test.client import SSOClient
 
@@ -41,6 +42,47 @@ class AccountsTest(TestCase):
         filters_cache_key = response.context['filters_cache_key']
         self.assertIsInstance(filters_cache_key, str)
         self.assertEqual(json.loads(filters_cache_key)['q'], 'admin')
+
+    def client_form_data(self, **kwargs):
+        data = {'client_secret': 'x' * 30, 'name': 'test client', 'type': 'web',
+                'redirect_uris': 'https://client.example.com/cb', 'scopes': ['openid'], 'is_active': 'on'}
+        data.update(kwargs)
+        return data
+
+    def test_new_client_gets_its_id_from_the_server_and_its_application_from_the_url(self):
+        self.assertTrue(self.client.login(username='GlobalAdmin', password='secret007'))
+        application, other_application = Application.objects.all()[:2]
+        add_url = reverse('accounts:client_add', kwargs={'uuid': application.uuid.hex})
+
+        response = self.client.get(add_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('uuid', response.context['form'].fields)
+
+        chosen_uuid = '11111111111111111111111111111111'
+        response = self.client.post(add_url, self.client_form_data(uuid=chosen_uuid, application=other_application.pk))
+        self.assertEqual(response.status_code, 302)
+        client = Client.objects.get(name='test client')
+        self.assertNotEqual(client.uuid.hex, chosen_uuid)
+        self.assertEqual(client.application, application)
+
+    def test_client_id_and_application_of_a_client_can_not_be_changed(self):
+        self.assertTrue(self.client.login(username='GlobalAdmin', password='secret007'))
+        application, other_application = Application.objects.all()[:2]
+        client = Client.objects.create(application=application, name='test client', type='web', client_secret='x' * 30,
+                                       redirect_uris='https://client.example.com/cb', scopes='openid')
+        update_url = reverse('accounts:client_update', kwargs={'uuid': client.uuid.hex})
+
+        response = self.client.get(update_url)
+        self.assertContains(response, client.uuid)
+
+        data = self.client_form_data(uuid='11111111111111111111111111111111', application=other_application.pk,
+                                     name='renamed client')
+        response = self.client.post(update_url, data)
+        self.assertEqual(response.status_code, 302)
+        changed_client = Client.objects.get(pk=client.pk)
+        self.assertEqual(changed_client.name, 'renamed client')
+        self.assertEqual(changed_client.uuid, client.uuid)
+        self.assertEqual(changed_client.application, application)
 
     def test_application_detail_shows_app_id(self):
         # the app id is shown in the same notation as in the API (hex, without dashes)

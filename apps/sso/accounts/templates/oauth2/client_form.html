@@ -31,7 +31,9 @@
         {% endif %}
         {% include 'include/_field.html' with field=form.scopes %}
         {% include 'include/_field.html' with field=form.roles_type %}
-        {% include 'include/_field.html' with field=form.uuid %}
+        {% if form.uuid %}
+          {% include 'include/_field.html' with field=form.uuid %}
+        {% endif %}
         {% include 'include/_client_secret_field.html' with field=form.client_secret %}
         {% include 'include/_field.html' with field=form.redirect_uris %}
         {% include 'include/_field.html' with field=form.post_logout_redirect_uris %}

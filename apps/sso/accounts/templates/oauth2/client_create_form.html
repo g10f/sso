@@ -7,7 +7,7 @@
   <ol class="breadcrumb">
     <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
     <li class="breadcrumb-item"><a href="{% url 'accounts:application_list' %}">{% translate 'Applications' %}</a></li>
-    <li class="breadcrumb-item"><a href="{% url 'accounts:application_detail' form.initial.application.uuid.hex %}">{{ form.initial.application.title }}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:application_detail' form.instance.application.uuid.hex %}">{{ form.instance.application.title }}</a></li>
     <li class="breadcrumb-item active" aria-current="page">{% translate 'Create Client' %}</li>
   </ol>
 {% endblock breadcrumb %}

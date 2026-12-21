@@ -22,6 +22,7 @@ from .models import BearerToken, RefreshToken, AuthorizationCode, Client, Device
     CONFIDENTIAL_CLIENTS, CLIENT_RESPONSE_TYPES, DEVICE_CODE_GRANT_TYPE, get_client_id_format
 from .oidc_token import get_idtoken_finalizer
 from ..api.response import same_origin
+    from ..auth import verify_session_auth_hash
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,14 @@ def valid_refresh_tokens():
 class OIDCRequestValidator(RequestValidator):
     def _get_client(self, client_id, request):
         if request.client:
-            assert (request.client.uuid == UUID(client_id))
+            # The client was already authenticated (e.g. by the Basic authorization header). A different or
+            # malformed client_id in the request body is a client error, not a server error.
+            try:
+                is_same_client = request.client.uuid == UUID(client_id)
+            except (ValueError, TypeError, AttributeError):
+                is_same_client = False
+            if not is_same_client:
+                raise InvalidClientError(description='The client_id does not match the authenticated client.')
         else:
             try:
                 request.client = Client.objects.get(uuid=client_id, is_active=True)
@@ -141,7 +149,8 @@ class OIDCRequestValidator(RequestValidator):
             data = loads_jwt(token)
             data.update({'token_type': 'access_token'})
             return data
-        except (InvalidTokenError, NotImplementedError):
+        except (InvalidTokenError, NotImplementedError, ValueError, KeyError):
+            # loads_jwt raises a ValueError for a kid that is no UUID or belongs to no key
             pass
 
         return None
@@ -402,6 +411,13 @@ class OIDCRequestValidator(RequestValidator):
             if not refresh_token.bearer_token.user.is_active:
                 logger.warning(f'User {refresh_token.bearer_token.user} is not active.')
                 return False
+            # The access token that was issued together with the refresh token carries the hash of the user's
+            # password and the client secret (au_hash). When one of them was changed since then, the refresh
+            # token is no longer valid, the same way the access token and the session cookie are not.
+            if not self._is_auth_hash_valid(refresh_token.bearer_token, client):
+                logger.warning(f'Refresh token {refresh_token.pk} was issued before the password of the user '
+                               f'or the client secret was changed.')
+                return False
             # mark the token as used in one atomic update, so that concurrent requests can not use it twice
             if RefreshToken.objects.filter(pk=refresh_token.pk, no_tokens_issued=0).update(
                     no_tokens_issued=F('no_tokens_issued') + 1) != 1:
@@ -412,6 +428,16 @@ class OIDCRequestValidator(RequestValidator):
         except RefreshToken.DoesNotExist:
             return False
         return True
+
+    @staticmethod
+    def _is_auth_hash_valid(bearer_token, client):
+        try:
+            # the token comes from our own database, the signing key may be rotated away by now
+            data = loads_jwt(bearer_token.access_token, options={'verify_signature': False})
+        except InvalidTokenError as e:
+            logger.warning(e)
+            return False
+        return verify_session_auth_hash(data, bearer_token.user, client)
 
     # Token refresh request
     def get_original_scopes(self, refresh_token, request, *args, **kwargs):
@@ -480,7 +506,9 @@ class OIDCRequestValidator(RequestValidator):
                     id_token = loads_jwt(id_token_hint, options={'verify_exp': False, 'verify_aud': False})
                     if id_token['sub'] == request.user.uuid.hex:
                         return True
-                except InvalidTokenError as e:
+                except (InvalidTokenError, ValueError, KeyError) as e:
+                    # loads_jwt raises a ValueError for a kid that is no UUID or belongs to no key,
+                    # and a token without sub is a KeyError
                     logger.warning(e)
             return False
         return True

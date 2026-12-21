@@ -233,7 +233,7 @@ class ClientCreateView(ClientBaseView, CreateView):
         #  add user and initial to form kwargs
         kwargs = super().get_form_kwargs()
         kwargs['user'] = self.request.user
-        kwargs['initial'] = {'application': Application.objects.get_by_natural_key(self.kwargs['uuid'])}
+        kwargs['application'] = Application.objects.get_by_natural_key(self.kwargs['uuid'])
         return kwargs
 
     def get_success_url(self):
