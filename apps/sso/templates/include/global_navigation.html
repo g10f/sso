@@ -37,21 +37,19 @@
     <div class="collapse navbar-collapse" id="navbarCollapse">
       <ul class="navbar-nav me-auto mb-2 mb-md-0">
         {% if user.is_authenticated %}
+          {% comment %}
+            The apps of the user behind one icon, as in the apps connected to the SSO: the bar keeps room for the
+            navigation of the app itself, and the name on the left says which app the user is in.
+          {% endcomment %}
           {% with user_apps=user.get_global_navigation_urls %}
-            {% if user_apps|length < 5 %}
-              {% for app in user_apps %}
-                <li class="nav-item"><a class="nav-link" href="{{ app.url }}">{{ app.title }}</a></li>
-              {% endfor %}
-            {% else %}
-              {% for app in user_apps|slice:":3" %}
-                <li class="nav-item"><a class="nav-link" href="{{ app.url }}">{{ app.title }}</a></li>
-              {% endfor %}
+            {% if user_apps %}
               <li class="nav-item dropdown">
-                <a class="nav-link dropdown-toggle" href="#" id="navbarDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
-                  {% translate 'More' %}
+                <a class="nav-link" href="#" id="navbarAppsDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false"
+                   title="{% translate 'Applications' %}" aria-label="{% translate 'Applications' %}">
+                  <i class="bi bi-grid-3x3-gap-fill"></i>
                 </a>
-                <ul class="dropdown-menu" aria-labelledby="navbarDropdown">
-                  {% for app in user_apps|slice:"3:" %}
+                <ul class="dropdown-menu" aria-labelledby="navbarAppsDropdown">
+                  {% for app in user_apps %}
                     <li><a class="dropdown-item" href="{{ app.url }}">{{ app.title }}</a></li>
                   {% endfor %}
                 </ul>
