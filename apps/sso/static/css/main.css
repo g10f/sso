@@ -11241,6 +11241,17 @@ html[data-theme=light] .theme-icon-when-light {
   display: inline-block;
 }
 
+.navbar-header {
+  display: flex;
+  flex-grow: 1;
+  align-items: center;
+}
+@media (min-width: 768px) {
+  .navbar-header {
+    flex-grow: 0;
+  }
+}
+
 .sign-in section {
   margin-top: 1rem;
 }

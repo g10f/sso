@@ -187,3 +187,15 @@ html[data-theme="dark"] .theme-icon-when-dark {
 html[data-theme="light"] .theme-icon-when-light {
   display: inline-block;
 }
+
+// The first row of the navigation bar (include/global_navigation.html): brand and toggler. On small screens it takes
+// the whole width (the toggler at the right, the menu opens below it), on wider screens only the room it needs.
+.navbar-header {
+  display: flex;
+  flex-grow: 1;
+  align-items: center;
+
+  @include media-breakpoint-up(md) {
+    flex-grow: 0;
+  }
+}

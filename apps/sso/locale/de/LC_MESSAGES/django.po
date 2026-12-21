@@ -3327,5 +3327,10 @@ msgstr ""
 msgid "The {name} \"{obj}\" was created successfully."
 msgstr "{name} \"{obj}\" wurde erfolgreich angelegt."
 
-#~ msgid "User"
-#~ msgstr "Anwender"
+#: templates/include/global_navigation.html
+msgid "User"
+msgstr "Benutzer"
+
+#: templates/include/global_navigation.html
+msgid "Toggle navigation"
+msgstr "Navigation ein-/ausblenden"

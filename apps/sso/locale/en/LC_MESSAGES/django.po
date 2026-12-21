@@ -3101,3 +3101,11 @@ msgstr ""
 #, python-brace-format
 msgid "The {name} \"{obj}\" was created successfully."
 msgstr ""
+
+#: templates/include/global_navigation.html
+msgid "User"
+msgstr ""
+
+#: templates/include/global_navigation.html
+msgid "Toggle navigation"
+msgstr ""
