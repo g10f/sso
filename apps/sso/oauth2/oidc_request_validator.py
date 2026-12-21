@@ -22,7 +22,7 @@ from .models import BearerToken, RefreshToken, AuthorizationCode, Client, Device
     CONFIDENTIAL_CLIENTS, CLIENT_RESPONSE_TYPES, DEVICE_CODE_GRANT_TYPE, get_client_id_format
 from .oidc_token import get_idtoken_finalizer
 from ..api.response import same_origin
-    from ..auth import verify_session_auth_hash
+from ..auth import verify_session_auth_hash
 
 logger = logging.getLogger(__name__)
 
