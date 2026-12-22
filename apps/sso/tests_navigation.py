@@ -6,7 +6,8 @@ from django.conf import settings
 from django.template import Context, Template
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-TEMPLATE = Template('{% load navigation %}{% navigation_apps as apps %}{% for app in apps %}[{{ app.title }}]{% endfor %}')
+TEMPLATE = Template('{% load navigation %}{% navigation_apps as apps %}'
+                    '{% for app in apps %}[{{ app.title }}{% if app.is_current_app %}*{% endif %}]{% endfor %}')
 
 
 def render_apps(*apps):
@@ -21,21 +22,24 @@ def app(title, url, uuid=None):
 
 @override_settings(ALLOWED_HOSTS=['sso.example.org'])
 class NavigationAppsTests(SimpleTestCase):
-    """The apps menu offers the other apps only: the SSO itself is named at the left of the bar."""
+    """The apps menu lists all apps and marks the SSO itself (*); without another app there is no menu."""
 
-    def test_the_sso_itself_is_left_out(self):
+    def test_the_sso_itself_is_marked_as_the_current_app(self):
         html = render_apps(app('SSO', 'https://sso.example.org/'), app('Wiki', 'https://wiki.example.org/'))
-        self.assertEqual('[Wiki]', html)
+        self.assertEqual('[SSO*][Wiki]', html)
 
     def test_no_menu_with_only_the_sso_or_no_apps(self):
         self.assertEqual('', render_apps(app('SSO', 'https://sso.example.org/accounts/')))
         self.assertEqual('', render_apps())
 
+    def test_menu_without_the_sso_in_it(self):
+        self.assertEqual('[Wiki]', render_apps(app('Wiki', 'https://wiki.example.org/')))
+
     def test_the_sso_is_also_recognised_by_its_uuid(self):
         # e.g. the SSO registered with another host name than the one of the request
         html = render_apps(app('SSO', 'https://login.example.org/', uuid=settings.SSO_APP_UUID),
                            app('Wiki', 'https://wiki.example.org/'))
-        self.assertEqual('[Wiki]', html)
+        self.assertEqual('[SSO*][Wiki]', html)
 
     def test_host_is_compared_without_case(self):
         self.assertEqual('', render_apps(app('SSO', 'https://SSO.example.org/')))

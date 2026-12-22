@@ -20,8 +20,14 @@ def is_this_app(application, request):
 @register.simple_tag(takes_context=True)
 def navigation_apps(context):
     """
-    The other apps of the logged-in user for the apps menu: the SSO itself is left out, its name is already at the
-    left of the bar. Empty if there is no other app; the bar then has no apps menu.
+    The apps of the logged-in user for the apps menu. The SSO itself stays in the list and is marked with
+    is_current_app, so that the menu looks the same in every app. Empty if there is no other app than the SSO:
+    a menu that only leads to the page the user is on is left out.
     """
     request = context['request']
-    return [app for app in request.user.get_global_navigation_urls() if not is_this_app(app, request)]
+    apps = list(request.user.get_global_navigation_urls())
+    for app in apps:
+        app.is_current_app = is_this_app(app, request)
+    if all(app.is_current_app for app in apps):
+        return []
+    return apps

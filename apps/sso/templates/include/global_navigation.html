@@ -43,7 +43,7 @@
           {% comment %}
             The apps of the user behind one icon, as in the apps connected to the SSO: the bar keeps room for the
             navigation of the app itself, and the name on the left says which app the user is in. The SSO itself is
-            not in the list, without other apps there is no menu (navigation_apps).
+            marked as the active entry, without other apps there is no menu (navigation_apps).
           {% endcomment %}
           {% navigation_apps as user_apps %}
           {% if user_apps %}
@@ -54,7 +54,7 @@
               </a>
               <ul class="dropdown-menu" aria-labelledby="navbarAppsDropdown">
                 {% for app in user_apps %}
-                  <li><a class="dropdown-item" href="{{ app.url }}">{{ app.title }}</a></li>
+                  <li><a class="dropdown-item{% if app.is_current_app %} active{% endif %}" href="{{ app.url }}"{% if app.is_current_app %} aria-current="true"{% endif %}>{{ app.title }}</a></li>
                 {% endfor %}
               </ul>
             </li>
