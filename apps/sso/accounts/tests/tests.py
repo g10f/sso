@@ -2,9 +2,9 @@ import json
 from datetime import timedelta
 
 from django.conf import settings
-from django.contrib.auth import get_user_model
+from django.contrib.auth import get_user_model, user_logged_in
 from django.urls import reverse
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils.timezone import now
 from sso.accounts.models import Application, OrganisationChange
 from sso.oauth2.models import Client
@@ -153,6 +153,23 @@ class OrganisationChangeValidityTest(TestCase):
         valid_until = now() + timedelta(days=settings.SSO_VALIDATION_PERIOD_DAYS + 100)
         self._verify_change(valid_until)
         self.assertEqual(self.user.valid_until, valid_until)
+
+
+@override_settings(SSO_THROTTLE_PROXY_COUNT=0)
+class LastIPTest(TestCase):
+    def last_ip_after_login(self, forwarded_for):
+        user = get_user_model().objects.create_user(username='last-ip')
+        request = RequestFactory().post('/', REMOTE_ADDR='10.0.0.1', HTTP_X_FORWARDED_FOR=forwarded_for)
+        user_logged_in.send(sender=user.__class__, request=request, user=user)
+        user.refresh_from_db()
+        return user.last_ip
+
+    def test_client_ip_is_stored(self):
+        self.assertEqual('203.0.113.7', self.last_ip_after_login('203.0.113.7'))
+
+    def test_spoofed_ip_is_not_stored(self):
+        # the proxy appends the real address to the header sent by the client
+        self.assertEqual('10.0.0.1', self.last_ip_after_login('1.1.1.1, 203.0.113.7'))
 
 
 class AdminMailLogLevelTests(TestCase):

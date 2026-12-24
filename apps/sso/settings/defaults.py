@@ -100,8 +100,9 @@ SSO_RECAPTCHA_EXPIRATION_TIME = 120
 SSO_RECAPTCHA_ENABLED = os.getenv("SSO_RECAPTCHA_ENABLED", 'True').lower() in ('true', '1', 't')
 SSO_THROTTLING_DURATION = int(os.getenv('SSO_THROTTLING_DURATION', '30'))
 SSO_THROTTLING_MAX_CALLS = int(os.getenv('SSO_THROTTLING_MAX_CALLS', '5'))
-# number of trusted reverse proxies in front of the app; used to derive the real
-# client IP for throttling so X-Forwarded-For cannot be spoofed. None = ipware default.
+# Number of entries after the client IP in the X-Forwarded-For header that reaches the app: 0 for a single
+# reverse proxy, 1 for two proxies in a row. Used for throttling and User.last_ip, so that the client IP cannot
+# be spoofed. None = ipware default, which trusts the header.
 SSO_THROTTLE_PROXY_COUNT = int(os.getenv('SSO_THROTTLE_PROXY_COUNT')) if os.getenv('SSO_THROTTLE_PROXY_COUNT') else None
 # Temporary: log X-Forwarded-For and the ipware-resolved client IP per
 # proxy_count in the throttle decorator, to help determine SSO_THROTTLE_PROXY_COUNT.

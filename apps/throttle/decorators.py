@@ -6,7 +6,8 @@ from functools import wraps
 from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpResponse
-from ipware import get_client_ip
+from ipware import get_client_ip as ipware_get_client_ip
+from throttle.utils import get_client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,12 @@ class HttpResponseTooManyRequests(HttpResponse):
 def is_throttling_disabled():
     # used by the browser tests
     return os.environ.get('THROTTLING_DISABLED', 'False').lower() in ('true', '1', 't')
+
+
+def get_view_name(request):
+    # For log messages instead of request.path: the path of the second login step contains the signed login token.
+    resolver_match = getattr(request, 'resolver_match', None)
+    return resolver_match.view_name if resolver_match else 'unknown'
 
 
 def throttle(method='POST', duration=15, max_calls=1, response=None, key_fields=None):
@@ -50,12 +57,10 @@ def throttle(method='POST', duration=15, max_calls=1, response=None, key_fields=
         @wraps(func)
         def inner(request, *args, **kwargs):
             if request.method == method and not is_throttling_disabled():
-                # Determine the real client IP via ipware instead of trusting the
-                # raw X-Forwarded-For header. Set SSO_THROTTLE_PROXY_COUNT to the
-                # number of trusted reverse proxies so a client cannot spoof
-                # X-Forwarded-For to get a fresh counter for every request.
-                client_ip, _ = get_client_ip(request, proxy_count=settings.SSO_THROTTLE_PROXY_COUNT)
-                remote_addr = client_ip or request.META.get('REMOTE_ADDR')
+                # Don't trust the raw X-Forwarded-For header: with the right
+                # SSO_THROTTLE_PROXY_COUNT a client cannot spoof it to get a
+                # fresh counter for every request.
+                remote_addr = get_client_ip(request)
                 # Temporary aid for choosing SSO_THROTTLE_PROXY_COUNT: when
                 # SSO_THROTTLE_PROXY_DEBUG is on, log the raw X-Forwarded-For and
                 # the client IP ipware resolves for each candidate proxy_count.
@@ -65,13 +70,13 @@ def throttle(method='POST', duration=15, max_calls=1, response=None, key_fields=
                 if getattr(settings, 'SSO_THROTTLE_PROXY_DEBUG', False):
                     xff = request.META.get('HTTP_X_FORWARDED_FOR')
                     resolved = {
-                        pc: get_client_ip(request, proxy_count=pc)[0]
+                        pc: ipware_get_client_ip(request, proxy_count=pc)[0]
                         for pc in (None, 0, 1, 2, 3)
                     }
                     logger.warning(
-                        'throttle proxy-debug path=%s REMOTE_ADDR=%s '
+                        'throttle proxy-debug view=%s REMOTE_ADDR=%s '
                         'X-Forwarded-For=%r configured_proxy_count=%s resolved=%s',
-                        request.path, request.META.get('REMOTE_ADDR'), xff,
+                        get_view_name(request), request.META.get('REMOTE_ADDR'), xff,
                         settings.SSO_THROTTLE_PROXY_COUNT, resolved,
                     )
                 # Key on the path only, never the query string, otherwise an
@@ -98,7 +103,7 @@ def throttle(method='POST', duration=15, max_calls=1, response=None, key_fields=
                     elif response:
                         return response
                     else:
-                        logger.warning('throttling client: %s:%s', remote_addr, path)
+                        logger.warning('throttling client: %s:%s', remote_addr, get_view_name(request))
                         return HttpResponseTooManyRequests('Try slowing down a little.')
 
                 cache.set(key, called, duration)

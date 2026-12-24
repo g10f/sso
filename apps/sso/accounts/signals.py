@@ -1,7 +1,5 @@
 import datetime
 
-from ipware.ip import get_client_ip
-
 from django.conf import settings
 from django.contrib.auth import user_logged_in
 from django.db.models.signals import post_save
@@ -12,6 +10,7 @@ from sso.accounts.models import User, UserEmail
 from sso.organisations.models import is_validation_period_active_for_user
 from sso.signals import user_m2m_field_updated
 from sso.utils.loaddata import disable_for_loaddata
+from throttle.utils import get_client_ip
 
 
 @receiver(post_save, sender=User)
@@ -43,7 +42,7 @@ def update_last_login_and_ip(sender, user, **kwargs):
     update_fields = ['last_login']
 
     if 'request' in kwargs:
-        user.last_ip, _ = get_client_ip(kwargs['request'])
+        user.last_ip = get_client_ip(kwargs['request'])
         update_fields.append('last_ip')
 
     user.save(update_fields=update_fields)
