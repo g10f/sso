@@ -117,6 +117,10 @@ class ClientForm(BaseForm):
     # not part of Meta.fields, so a posted value is never saved: otherwise an application admin could choose or
     # change a client ID.
     uuid = forms.UUIDField(label=_('Client ID'), required=False, disabled=True, widget=bootstrap.TextInput(attrs={'readonly': True}))
+    # Only shown, for the same reason. It is changed in the admin.
+    keycloak_client_id = forms.CharField(label=_('Keycloak client ID'), required=False, disabled=True,
+                                         widget=bootstrap.TextInput(attrs={'readonly': True}),
+                                         help_text=_('Client ID of the application when it logs in at Keycloak.'))
     scopes = forms.MultipleChoiceField(label=_('Scopes'), required=False, initial=['openid'], choices=ALLOWED_SCOPES, widget=bootstrap.Select2Multiple())
 
     class Meta:
@@ -153,6 +157,9 @@ class ClientForm(BaseForm):
             del self.fields['uuid']
         else:
             self.initial['uuid'] = self.instance.uuid
+            self.initial['keycloak_client_id'] = self.instance.keycloak_client_id
+        if not self.instance.keycloak_client_id:
+            del self.fields['keycloak_client_id']
         if not settings.SSO_DEVICE_AUTHORIZATION_GRANT:
             # feature flag for the device authorization grant
             del self.fields['device_authorization_grant']

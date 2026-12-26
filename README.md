@@ -269,6 +269,11 @@ The reset needs an own flow that demands a login afterwards, because Keycloak's 
 | `keycloak_sync` | Syncs everything, only differences are written. Exits with an error if anything could not be synced. Stops before it would disable or remove more than 20 objects of a kind (`--max-removed`). |
 | `keycloak_import_credentials` | Way back: takes passwords and TOTP devices that were changed in Keycloak from a realm export. |
 
+In Keycloak an application is one client that only carries its roles, named after the title of the application (`shop`). Its
+clients for the login are separate and get readable client IDs as well, for example `shop-web`. The first sync proposes this ID
+("Keycloak client ID" of the client), it can be changed in the admin until the application moves to Keycloak. At the SSO the
+application keeps its UUID.
+
 1. Enable `SSO_KEYCLOAK_SYNC` and run `keycloak_sync` regularly. Passwords and TOTP devices are kept up to date in Keycloak
    as long as the login is at the SSO. Passkeys and security keys can't be transferred, these users have to set up a new
    second factor at their first login.

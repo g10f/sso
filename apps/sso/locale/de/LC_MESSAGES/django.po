@@ -3386,3 +3386,15 @@ msgstr "Ein Administrator hat die 2-Faktor Authentifizierung für Dein Konto %(u
 
 msgid "If you did not ask for this, please change your password immediately and contact your administrator."
 msgstr "Falls Du das nicht veranlasst hast, ändere bitte sofort Dein Passwort und wende Dich an Deinen Administrator."
+
+msgid "Keycloak client ID"
+msgstr "Keycloak Client-ID"
+
+msgid "Only lower case letters, digits and single hyphens are allowed."
+msgstr "Es sind nur Kleinbuchstaben, Ziffern und einzelne Bindestriche erlaubt."
+
+msgid "Client ID of the application when it logs in at Keycloak."
+msgstr "Client-ID der Anwendung für den Login über Keycloak."
+
+msgid "Client ID of the application when it logs in at Keycloak. Without a value the first sync proposes one. Do not change it any more when the application has moved to Keycloak."
+msgstr "Client-ID der Anwendung für den Login über Keycloak. Ohne Angabe schlägt der erste Abgleich eine vor. Nach dem Umzug der Anwendung zu Keycloak nicht mehr ändern."

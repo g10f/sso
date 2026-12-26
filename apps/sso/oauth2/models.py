@@ -7,6 +7,7 @@ from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.validators import RegexValidator
 from django.db import models
 from django.http import QueryDict
 from django.urls import reverse
@@ -233,6 +234,11 @@ class Client(AbstractBaseModel):
         _('client ID format'), max_length=10, choices=CLIENT_ID_FORMATS, blank=True, editable=False,
         help_text=_('Format of the client ID in the last request of the client. Recorded to find the clients that '
                     'are configured with the client ID with dashes.'))
+    keycloak_client_id = models.CharField(
+        _('Keycloak client ID'), max_length=200, blank=True, default='', db_default='',
+        validators=[RegexValidator(r'^[a-z0-9]+(-[a-z0-9]+)*\Z', _('Only lower case letters, digits and single hyphens are allowed.'))],
+        help_text=_('Client ID of the application when it logs in at Keycloak. Without a value the first sync proposes one. '
+                    'Do not change it any more when the application has moved to Keycloak.'))
     roles_type = models.CharField(_('Roles type'), max_length=255, choices=ROLES_CHOICES, blank=True,
                                   help_text=_('Type of the roles claim in the id_token and access token. Can be a space delimited string (default), list or list with '
                                               'organisation prefixed to the role like "organisation-role".'))
@@ -241,6 +247,10 @@ class Client(AbstractBaseModel):
 
     class Meta(AbstractBaseModel.Meta):
         ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(fields=['keycloak_client_id'], condition=~models.Q(keycloak_client_id=''),
+                                    name='unique_keycloak_client_id'),
+        ]
 
     def __str__(self):
         return self.name

@@ -3,6 +3,7 @@ import logging
 from reversion.admin import VersionAdmin
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin
 from django.urls import reverse
 from django.utils.html import format_html
@@ -33,6 +34,13 @@ class ClientAdminForm(forms.ModelForm):
             # Only do something if both fields are valid so far.
             if client_type not in CONFIDENTIAL_CLIENTS and client_secret:
                 self.add_error('client_secret', "Client secret must be empty for non-confidential client types")
+        keycloak_client_id = cleaned_data.get('keycloak_client_id')
+        # only a new value: an application with this name must not prevent changes of the client
+        if keycloak_client_id and 'keycloak_client_id' in self.changed_data:
+            from sso.keycloak.naming import is_reserved
+            if is_reserved(keycloak_client_id):
+                self.add_error('keycloak_client_id', 'This client ID is used by Keycloak or for the roles of an application.')
+
         if client_type == 'service':
             if user is None:
                 self.add_error('user', "User is required for service clients")
@@ -46,11 +54,17 @@ class ClientAdmin(VersionAdmin):
     list_filter = ('is_active', 'type', 'client_id_format', 'is_trustworthy', 'application')
     fields = ('application', 'type', 'device_authorization_grant', 'name', 'uuid', 'client_secret', 'redirect_uris',
               'post_logout_redirect_uris', 'scopes', 'roles_type', 'user', 'notes', 'is_active', 'last_modified',
-              'is_trustworthy', 'force_using_pkce', 'client_id_format')
+              'is_trustworthy', 'force_using_pkce', 'client_id_format', 'keycloak_client_id')
     readonly_fields = ('last_modified', 'client_id_format')
     list_select_related = ('application', 'user')
     form = ClientAdminForm
-    search_fields = ('name', 'redirect_uris', 'post_logout_redirect_uris', 'default_redirect_uri', 'uuid', 'notes')
+    search_fields = ('name', 'redirect_uris', 'post_logout_redirect_uris', 'default_redirect_uri', 'uuid', 'keycloak_client_id', 'notes')
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if not settings.SSO_KEYCLOAK_URL:
+            fields = [field for field in fields if field != 'keycloak_client_id']
+        return fields
 
 
 class BearerTokenAdmin(admin.ModelAdmin):

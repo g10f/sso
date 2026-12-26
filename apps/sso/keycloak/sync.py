@@ -6,7 +6,6 @@ Every function compares first and writes only differences, so it can be repeated
 don't carry the marker of the SSO are never changed. The functions return the list of changes; a change that starts with
 WARNING needs a look by somebody.
 """
-import re
 from collections import Counter, defaultdict
 from functools import cached_property
 from urllib.parse import quote
@@ -16,9 +15,10 @@ from django.contrib.auth import get_user_model
 from django.utils.crypto import salted_hmac
 from sso.accounts.models import Application, ApplicationRole
 from sso.accounts.models.application import get_applicationrole_ids
+from sso.keycloak import naming
 from sso.keycloak.client import KeycloakError, KeycloakNotReachable
 from sso.keycloak.credentials import password_to_keycloak, totp_to_keycloak
-from sso.oauth2.models import CLIENT_ID_FORMAT_DASHED, Client
+from sso.oauth2.models import Client
 from sso.organisations.models import AdminRegion, Organisation, OrganisationCountry
 
 # Markers of the objects that belong to the SSO
@@ -41,8 +41,6 @@ MAX_REMOVED = 20
 DEFAULT_SCOPES = {'basic', 'acr'}
 OPTIONAL_SCOPES = {'profile', 'email', 'address', 'phone', 'offline_access'}
 
-ROLE_CONTAINER_PREFIX = 'app-'
-ROLE_CONTAINER_ID = re.compile(rf'{ROLE_CONTAINER_PREFIX}([0-9a-f]{{32}})')
 PAGE_SIZE = 500
 
 # Not the inactive centers, and not those that are managed externally
@@ -83,9 +81,9 @@ class Lookup:
         self._applications = {}
 
     def get_application(self, uuid):
-        """{'id': id of the role container, 'roles': {name: role}}, or None"""
+        """{'id': id of the role container, 'roles': {name: role}}, or None if it is no application of the SSO"""
         if uuid not in self._applications:
-            container = _find_role_container(self._admin, uuid)
+            container = _find_client(self._admin, uuid, APPLICATION_MARKER)
             self._applications[uuid] = {
                 'id': container['id'],
                 'roles': {role['name']: role for role in self._admin.get(f"/clients/{container['id']}/roles")},
@@ -105,25 +103,21 @@ class Lookup:
 # Applications: a client without any login that only carries the roles. So the roles don't depend on one of the clients
 # of the application, which can be deleted.
 
-def _find_role_container(admin, uuid):
-    client_id = ROLE_CONTAINER_PREFIX + uuid
-    for client in admin.get('/clients', clientId=client_id):
-        if client.get('attributes', {}).get(APPLICATION_MARKER) != uuid:
-            raise KeycloakError(f'client {client_id} exists, but is not managed by the SSO')
-        return client
-    return None
-
-
-def role_container_id(application):
-    return ROLE_CONTAINER_PREFIX + application.uuid.hex
+def _find_client(admin, pk, marker):
+    """
+    pk is the internal id. For the applications and clients of the SSO it is their UUID there, so they are found after their
+    client id has changed. None if it does not exist or does not belong to the SSO.
+    """
+    client = admin.get_or_none(f'/clients/{pk}')
+    return client if client and marker in client.get('attributes', {}) else None
 
 
 def sync_application(admin, application):
     changes = []
-    client_id = role_container_id(application)
     wanted = {
-        'clientId': client_id,
-        'name': f'{application.title} (roles)',
+        'clientId': naming.role_container_id(application),
+        'name': application.title,
+        'description': 'Roles of the application',
         'enabled': application.is_active,
         'publicClient': False,
         'standardFlowEnabled': False,
@@ -133,15 +127,15 @@ def sync_application(admin, application):
         'fullScopeAllowed': False,
         'attributes': {APPLICATION_MARKER: application.uuid.hex},
     }
-    current = _find_role_container(admin, application.uuid.hex)
+    pk = str(application.uuid)
+    current = _find_client(admin, pk, APPLICATION_MARKER)
     if current is None:
-        pk = _created_id(admin.realm('POST', '/clients', json=wanted))
+        _release_client_id(admin, wanted['clientId'])
+        admin.realm('POST', '/clients', json={**wanted, 'id': pk})
         changes.append('application created')
-    else:
-        pk = current['id']
-        if _differs(current, wanted):
-            admin.realm('PUT', f'/clients/{pk}', json=_merge(current, wanted))
-            changes.append('application updated')
+    elif _differs(current, wanted):
+        _update_client(admin, current, _merge(current, wanted))
+        changes.append('application updated')
 
     path = f'/clients/{pk}/roles'
     existing = {role['name'] for role in admin.get(path)}
@@ -156,17 +150,36 @@ def sync_application(admin, application):
     return changes
 
 
+def _update_client(admin, current, representation):
+    client_id = representation['clientId']
+    if client_id != current['clientId']:
+        _release_client_id(admin, client_id)
+    admin.realm('PUT', f"/clients/{current['id']}", json=representation)
+    if client_id != current['clientId'] and APPLICATION_MARKER in current['attributes']:
+        # The clients refer to the application by its client id. Until this is changed, their tokens have no roles.
+        for uuid in Client.objects.filter(application__uuid=current['id']).values_list('uuid', flat=True):
+            client = _find_client(admin, uuid, CLIENT_MARKER)
+            if client:
+                _sync_mapper(admin, f'/clients/{uuid}', client, representation)
+
+
+def _release_client_id(admin, client_id):
+    """
+    In the SSO nobody else has this client id any more. If an application or client in Keycloak still has it (e.g. two
+    applications have swapped their titles), it gets a temporary one until its own sync. Others are not touched, then
+    Keycloak refuses the client id.
+    """
+    for current in admin.get('/clients', clientId=client_id):
+        if current.get('attributes', {}).keys() & {CLIENT_MARKER, APPLICATION_MARKER}:
+            _update_client(admin, current, {**current, 'clientId': f"{client_id}-{current['id'][:8]}"})
+
+
 def _merge(current, wanted):
     """For PUT: keep the values that only Keycloak knows."""
     return {**current, **wanted, 'attributes': {**current.get('attributes', {}), **wanted['attributes']}}
 
 
 # Clients
-
-def get_keycloak_client_id(client):
-    """The notation that the client uses in the SSO, so that it can keep its configuration."""
-    return str(client.uuid) if client.client_id_format == CLIENT_ID_FORMAT_DASHED else client.uuid.hex
-
 
 def _is_only_scheme(uri):
     """e.g. "com.example.app://", Keycloak rejects the whole client because of it. "com.example.app:/" is supported."""
@@ -185,7 +198,7 @@ def client_representation(client):
         raise ValueError('a post logout redirect uri with * is not supported')
     is_active = client.is_active and (client.application is None or client.application.is_active)
     representation = {
-        'clientId': get_keycloak_client_id(client),
+        'clientId': client.keycloak_client_id,
         'name': client.name,
         'enabled': is_active,
         'publicClient': not is_confidential,
@@ -210,13 +223,13 @@ def client_representation(client):
     return representation
 
 
-def roles_mapper(application):
+def roles_mapper(container):
     """The roles of the application as a list in the claim "roles"."""
     return {
         'name': 'roles',
         'protocol': 'openid-connect',
         'protocolMapper': 'oidc-usermodel-client-role-mapper',
-        'config': {'usermodel.clientRoleMapping.clientId': role_container_id(application), 'claim.name': 'roles',
+        'config': {'usermodel.clientRoleMapping.clientId': container['clientId'], 'claim.name': 'roles',
                    'multivalued': 'true', 'jsonType.label': 'String', 'id.token.claim': 'true',
                    'access.token.claim': 'true'},
     }
@@ -224,19 +237,32 @@ def roles_mapper(application):
 
 def sync_client(admin, client):
     """The application of the client has to be synced before."""
+    changes = []
+    container = None
+    if client.application:
+        container = _find_client(admin, client.application.uuid, APPLICATION_MARKER)
+        if container is None:
+            raise KeycloakError(f'application {client.application.uuid} is missing in Keycloak')
+    pk = str(client.uuid)
+    path = f'/clients/{pk}'
+    current = _find_client(admin, pk, CLIENT_MARKER)
+    if current:
+        # first: the tokens need the right roles, even if something else of the client can't be synced
+        changes += _sync_mapper(admin, path, current, container)
+        if changes:
+            current = admin.get(path)
     if client.type not in ('web', 'native', 'javascript', 'service'):
         raise ValueError(f'client type {client.type} is not supported')
-    changes = []
+    naming.ensure_client_id(client, current['clientId'] if current and not _is_deleted(current) else None)
     wanted = client_representation(client)
-    current = _find_client(admin, client)
     if current is None:
+        _release_client_id(admin, wanted['clientId'])
         # The mapper is part of the creation: a client without it would silently log in everybody without roles.
-        mappers = [roles_mapper(client.application)] if client.application else []
-        pk = _created_id(admin.realm('POST', '/clients', json={**wanted, 'protocolMappers': mappers}))
+        mappers = [roles_mapper(container)] if container else []
+        admin.realm('POST', '/clients', json={**wanted, 'id': pk, 'protocolMappers': mappers})
         changes.append('client created')
-        current = admin.get(f'/clients/{pk}')
     elif _differs(current, wanted):
-        admin.realm('PUT', f"/clients/{current['id']}", json=_merge(current, wanted))
+        _update_client(admin, current, _merge(current, wanted))
         changes.append('client updated')
     # Keycloak rejects the whole client because of such an address. It is only needed when the client itself moves to
     # Keycloak, so a note is enough, and only when something was written.
@@ -246,29 +272,17 @@ def sync_client(admin, client):
     if changes and only_scheme:
         changes.append(f"{', '.join(sorted(only_scheme))} left out, Keycloak does not support an address that is only a scheme")
 
-    path = f"/clients/{current['id']}"
-    changes += _sync_mapper(admin, path, current, client.application)
     changes += _sync_scopes(admin, path, set(client.scopes.split()))
-    if client.application:
-        changes += _sync_role_scope(admin, path, client.application)
+    if container:
+        changes += _sync_role_scope(admin, path, container)
     if client.type == 'service' and client.user:
         changes += _sync_service_account(admin, path, client.user)
     return changes
 
 
-def _find_client(admin, client):
-    # By the marker, not by the client id: its notation can change. Both notations are possible.
-    for client_id in (client.uuid.hex, str(client.uuid)):
-        for current in admin.get('/clients', clientId=client_id):
-            if current.get('attributes', {}).get(CLIENT_MARKER) != client.uuid.hex:
-                raise KeycloakError(f'client {client_id} exists, but is not managed by the SSO')
-            return current
-    return None
-
-
-def _sync_mapper(admin, path, current, application):
+def _sync_mapper(admin, path, current, container):
     existing = next((m for m in current.get('protocolMappers', []) if m['name'] == 'roles'), None)
-    wanted = roles_mapper(application) if application else None
+    wanted = roles_mapper(container) if container else None
     if wanted and existing is None:
         admin.realm('POST', f'{path}/protocol-mappers/models', json=wanted)
     elif wanted and _differs(existing, wanted):
@@ -296,11 +310,8 @@ def _sync_scopes(admin, path, allowed):
     return changes
 
 
-def _sync_role_scope(admin, path, application):
+def _sync_role_scope(admin, path, container):
     """The roles of the application only get into the tokens of the client if they are in its scope."""
-    container = _find_role_container(admin, application.uuid.hex)
-    if container is None:
-        raise KeycloakError(f'application {application.uuid.hex} is missing in Keycloak')
     path = f"{path}/scope-mappings/clients/{container['id']}"
     missing = admin.get(f'{path}/available')
     if not missing:
@@ -314,30 +325,37 @@ def _sync_service_account(admin, path, user):
     return _sync_roles(admin, account['id'], user, Lookup(admin))
 
 
-def disable_client(admin, client_id):
+def _deleted_suffix(pk):
+    return f'-deleted-{str(pk)[:8]}'
+
+
+def _is_deleted(client):
+    return not client['enabled'] and client['clientId'].endswith(_deleted_suffix(client['id']))
+
+
+def disable_client(admin, pk):
     """
     A client or an application that was deleted in the SSO. It is only disabled: that works at once, and a mistake can be
-    undone.
+    undone. The new client id leaves the old one free for a new client or application.
     """
-    changes = []
-    for current in admin.get('/clients', clientId=client_id):
-        attributes = current.get('attributes', {})
-        if current['enabled'] and (CLIENT_MARKER in attributes or APPLICATION_MARKER in attributes):
-            admin.realm('PUT', f"/clients/{current['id']}", json={**current, 'enabled': False})
-            changes.append(f'client {client_id} disabled, it does not exist in the SSO')
-    return changes
+    current = _find_client(admin, pk, CLIENT_MARKER) or _find_client(admin, pk, APPLICATION_MARKER)
+    if current is None or _is_deleted(current):
+        return []
+    client_id = current['clientId'].removesuffix(_deleted_suffix(pk))
+    admin.realm('PUT', f'/clients/{pk}', json={**current, 'enabled': False, 'clientId': client_id + _deleted_suffix(pk)})
+    return [f'client {client_id} disabled, it does not exist in the SSO']
 
 
 def disable_missing_clients(admin, max_removed=MAX_REMOVED):
     # Keycloak first: what is created in the meantime must not look like deleted
-    managed = [(c['clientId'], c['attributes'].get(CLIENT_MARKER), c['attributes'].get(APPLICATION_MARKER))
-               for c in _pages(admin, '/clients') if c['enabled'] and 'attributes' in c]
+    managed = [(c['id'], c['attributes'].get(CLIENT_MARKER), c['attributes'].get(APPLICATION_MARKER))
+               for c in _pages(admin, '/clients') if 'attributes' in c and not _is_deleted(c)]
     clients = {uuid.hex for uuid in Client.objects.values_list('uuid', flat=True)}
     applications = {uuid.hex for uuid in Application.objects.values_list('uuid', flat=True)}
-    missing = [client_id for client_id, client, application in managed
+    missing = [pk for pk, client, application in managed
                if (client and client not in clients) or (application and application not in applications)]
     _check_removed(missing, max_removed, 'clients')
-    return [change for client_id in missing for change in disable_client(admin, client_id)]
+    return [change for pk in missing for change in disable_client(admin, pk)]
 
 
 def _check_removed(missing, max_removed, name):
@@ -533,7 +551,7 @@ def get_wanted_roles(user):
     # not get_applicationroles(): it is memoized on the user and would hide a change
     roles = ApplicationRole.objects.filter(id__in=get_applicationrole_ids(user.id)).select_related('application', 'role')
     for application_role in roles:
-        wanted[application_role.application.uuid.hex].add(application_role.role.name)
+        wanted[str(application_role.application.uuid)].add(application_role.role.name)
     return wanted
 
 
@@ -593,8 +611,9 @@ def _sync_roles(admin, user_id, user, lookup):
     """user_id is the user in Keycloak: for a service account it is not the id of the user in the SSO."""
     changes = []
     mappings = admin.get(f'/users/{user_id}/role-mappings').get('clientMappings', {})
-    current_roles = {match[1]: {role['name'] for role in mapping['mappings']} for client_id, mapping in mappings.items()
-                     if (match := ROLE_CONTAINER_ID.fullmatch(client_id))}
+    # Roles of other clients don't belong to the SSO.
+    current_roles = {mapping['id']: {role['name'] for role in mapping['mappings']} for mapping in mappings.values()
+                     if lookup.get_application(mapping['id'])}
     wanted_roles = get_wanted_roles(user)
     for uuid in sorted(wanted_roles.keys() | current_roles.keys()):
         wanted, current = wanted_roles.get(uuid, set()), current_roles.get(uuid, set())

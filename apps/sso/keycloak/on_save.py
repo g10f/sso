@@ -34,7 +34,7 @@ class Changes(threading.local):
     def clear(self):
         self.pks = defaultdict(set)  # {model: primary keys}
         self.groups = False
-        self.deleted_clients = set()  # client ids
+        self.deleted_clients = set()  # uuids of clients and applications
         self.deleted_users = set()  # uuids
 
 
@@ -62,14 +62,14 @@ def connect():
 
 def client_changed(instance, signal, **kwargs):
     if signal is post_delete:
-        changes.deleted_clients.update((instance.uuid.hex, str(instance.uuid)))  # both notations are possible
+        changes.deleted_clients.add(instance.uuid)
     else:
         changes.pks[Client].add(instance.pk)
 
 
 def application_changed(instance, signal, **kwargs):
     if signal is post_delete:
-        changes.deleted_clients.add(sync.role_container_id(instance))
+        changes.deleted_clients.add(instance.uuid)
     else:
         changes.pks[Application].add(instance.pk)
 
@@ -131,6 +131,12 @@ def _sync(pks, groups, deleted_clients, deleted_users):
         users = set()
 
     admin = KeycloakAdmin()
+    # first, a new client or application may have the same name
+    # a rolled back deletion is no deletion
+    for model in (Client, Application):
+        deleted_clients = deleted_clients - set(model.objects.filter(uuid__in=deleted_clients).values_list('uuid', flat=True))
+    for uuid in deleted_clients:
+        _run('deleted client', sync.disable_client, admin, uuid)
     # The objects are read again: they may have changed since the signal, or the transaction was rolled back.
     for application in Application.objects.filter(pk__in=applications):
         _run(f'application {application.pk}', sync.sync_application, admin, application)
@@ -145,8 +151,6 @@ def _sync(pks, groups, deleted_clients, deleted_users):
     lookup = sync.Lookup(admin)
     for user in get_user_model().objects.filter(pk__in=users, is_service=False):
         _run(f'user {user.pk}', sync.sync_user, admin, user, lookup)
-    for client_id in deleted_clients:
-        _run('deleted client', sync.disable_client, admin, client_id)
     # a rolled back deletion is no deletion
     existing = set(get_user_model().objects.filter(uuid__in=deleted_users).values_list('uuid', flat=True))
     for uuid in deleted_users - existing:

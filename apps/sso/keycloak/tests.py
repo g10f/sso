@@ -28,12 +28,14 @@ import requests
 from pyquery import PyQuery
 
 from django.apps import apps
+from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import Argon2PasswordHasher, make_password
 from django.contrib.auth.models import Permission
 from django.core import mail
 from django.core.management import CommandError, call_command
+from django.forms import modelform_factory
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.contrib.auth.tokens import default_token_generator
@@ -42,6 +44,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from l10n.models import Country
 from sso.accounts.email import send_account_created_email
+from sso.accounts.forms.application import ClientForm
 from sso.accounts.models import Application, ApplicationRole, Role, RoleProfile
 from sso.accounts.models.user_data import Membership
 from sso.auth import SESSION_AUTH_DATE
@@ -49,7 +52,7 @@ from sso.admin import sso_admin_site
 from sso.auth.middleware import OTPMiddleware
 from sso.auth.models import Profile, TOTPDevice
 from sso.auth.utils import random_hex
-from sso.keycloak import credentials, on_save, sync
+from sso.keycloak import credentials, naming, on_save, sync
 from sso.keycloak.account import security_page
 from sso.keycloak.client import KeycloakAdmin, KeycloakError, _send, endpoint, realm_url
 from sso.keycloak.management.commands.keycloak_setup import Command as SetupCommand
@@ -347,6 +350,110 @@ class ImportCredentialsTests(TestCase):
             self.import_file(user, 1893456000000, [{'type': 'webauthn', 'createdDate': 1893456000000}], apply=True, stderr=StringIO())
         self.assertEqual(TOTPDevice.objects.count(), 1)
         self.assertTrue(Profile.objects.get(user=user).is_otp_enabled)
+
+
+class NamingTests(TestCase):
+    def create_client(self, name, application=None, **kwargs):
+        client = Client.objects.create(name=name, application=application, **kwargs)
+        naming.ensure_client_id(client)
+        client.refresh_from_db()
+        return client
+
+    def test_proposals(self):
+        shop = Application.objects.create(title='Der Shöp.example')
+        self.assertEqual(naming.role_container_id(shop), 'der-shop-example')
+        first = self.create_client('Website', shop)
+        self.assertEqual(first.keycloak_client_id, 'der-shop-example-web')
+        # more than one of this kind: the name of the client tells them apart
+        self.assertEqual(self.create_client('Der Shöp.example Backend', shop).keycloak_client_id, 'der-shop-example-web-backend')
+        self.assertEqual(self.create_client('stock.example.com', shop).keycloak_client_id, 'der-shop-example-web-stock')
+        self.assertEqual(self.create_client('App', shop, type='native').keycloak_client_id, 'der-shop-example-spa')
+        for name in ('Backend', 'Shöp Login Client'):  # the same detail again, and no detail
+            client = self.create_client(name, shop)
+            self.assertEqual(client.keycloak_client_id, f'der-shop-example-web-{client.uuid.hex[:8]}')
+        self.assertEqual(self.create_client('Mail Service Client', type='service').keycloak_client_id, 'mail-service')
+        self.assertEqual(self.create_client('Login', type='service').keycloak_client_id, 'login-service')
+
+        # an existing one doesn't follow the names
+        first.name = shop.title = 'New'
+        shop.save()
+        naming.ensure_client_id(first)
+        self.assertEqual(first.keycloak_client_id, 'der-shop-example-web')
+
+    def test_kinds(self):
+        for kind, client_type, redirect_uris, device in (
+                ('web', 'web', 'https://example.com/cb http://localhost/cb', False),
+                ('web', 'web', 'http://localhost/cb', False),
+                ('web', 'web', 'https://example.com/cb com.example.app:/cb', False),
+                ('app', 'web', 'com.example.app:/cb', False),
+                ('app', 'native', 'com.example.app:/cb https://example.com/cb', False),
+                ('app', 'native', 'com.example.app://cb http://localhost/cb', True),
+                ('spa', 'native', 'https://example.com/cb', True),
+                ('spa', 'native', 'http://localhost/cb', False),
+                ('spa', 'javascript', 'https://example.com/cb', False),
+                ('device', 'native', '', True),
+                ('service', 'service', 'https://example.com/cb', False)):
+            client = Client(type=client_type, redirect_uris=redirect_uris, device_authorization_grant=device)
+            self.assertEqual(naming.get_kind(client), kind, (client_type, redirect_uris))
+
+    def test_ids_that_are_taken(self):
+        for title in ('Account', settings.SSO_KEYCLOAK_CLIENT_ID, '小店'):
+            application = Application.objects.create(title=title)
+            Application.objects.create(title=f'{title}!')
+            self.assertTrue(naming.role_container_id(application).endswith(f'-{application.uuid.hex[:8]}'))
+        application = Application.objects.create(title='Shop')
+        Application.objects.create(title='Shop Web')
+        client = self.create_client('x', application)
+        self.assertEqual(client.keycloak_client_id, f'shop-web-{client.uuid.hex[:8]}')
+        # entered by hand before the application existed
+        Client.objects.create(name='y', keycloak_client_id='blog')
+        blog = Application.objects.create(title='Blog')
+        self.assertEqual(naming.role_container_id(blog), f'blog-{blog.uuid.hex[:8]}')
+
+    def test_admin_form(self):
+        from sso.oauth2.admin import ClientAdminForm
+        Application.objects.create(title='Shop')
+        Client.objects.create(name='y', keycloak_client_id='shop-web')
+        form_class = modelform_factory(Client, form=ClientAdminForm, fields=('name', 'type', 'client_secret', 'keycloak_client_id'))
+        for value, is_valid in (('', True), ('shop-app', True), ('shop-web', False), ('shop', False), ('account', False),
+                                ('Shop App', False), ('shop--app', False)):
+            form = form_class({'name': 'x', 'type': 'web', 'client_secret': 'x', 'keycloak_client_id': value})
+            self.assertEqual(form.is_valid(), is_valid, (value, form.errors))
+
+        # an application with this name must not prevent other changes of the client
+        client = Client.objects.get(keycloak_client_id='shop-web')
+        Application.objects.create(title='Shop Web')
+        form = form_class({'name': 'new', 'type': 'web', 'client_secret': 'x', 'keycloak_client_id': 'shop-web'}, instance=client)
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_admin_shows_it_only_with_keycloak(self):
+        model_admin = sso_admin_site._registry[Client]
+        for url in ('', 'https://idp.example.com'):
+            with self.settings(SSO_KEYCLOAK_URL=url):
+                self.assertEqual('keycloak_client_id' in model_admin.get_fields(None), bool(url))
+
+    def test_value_that_was_entered_in_the_meantime(self):
+        client = Client.objects.create(name='x')
+        Client.objects.filter(pk=client.pk).update(keycloak_client_id='mine')
+        naming.ensure_client_id(client)
+        self.assertEqual(client.keycloak_client_id, 'mine')
+
+    def test_applications_with_the_same_name(self):
+        Application.objects.create(title='Shop')
+        application = Application.objects.create(title='Shop!')
+        self.assertEqual(self.create_client('x', application).keycloak_client_id, f'shop-{application.uuid.hex[:8]}-web')
+
+    def test_application_admins_can_only_see_it(self):
+        application = Application.objects.create(title='Shop')
+        client = self.create_client('x', application, redirect_uris='http://localhost/cb')
+        data = {'name': 'x', 'type': 'web', 'client_secret': 'x', 'redirect_uris': 'http://localhost/cb', 'keycloak_client_id': 'other'}
+        form = ClientForm(data, instance=client, user=None, initial={})
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        client.refresh_from_db()
+        self.assertEqual(client.keycloak_client_id, 'shop-web')
+        self.assertIn('shop-web', str(ClientForm(instance=client, user=None, initial={})['keycloak_client_id']))
+        self.assertNotIn('keycloak_client_id', ClientForm(application=application, user=None).fields)
 
 
 class OnSaveTests(TestCase):
@@ -793,6 +900,184 @@ class KeycloakTests(TestCase):
         self.assertEqual(sync_application(self.admin, application), [f'role {roles[1].role.name} removed'])
         self.assertEqual(self.sync(self.user), [])
 
+    def test_client_ids(self):
+        title = f'Shop.{uuid4().hex[:8]}'
+        slug = title.lower().replace('.', '-')
+
+        def create(title, client_name='Website'):
+            application = Application.objects.create(title=title)
+            ApplicationRole.objects.create(application=application, role=role)
+            return application, Client.objects.create(name=client_name, application=application, redirect_uris='http://localhost/cb')
+
+        def sync_items():
+            for application, client in items:
+                sync_application(self.admin, application)
+                client.refresh_from_db()
+                sync_client(self.admin, client)
+            for application, client in items:
+                self.assertEqual(sync_application(self.admin, application) + sync_client(self.admin, client), [])
+
+        def client_ids():
+            return [self.admin.get(f'/clients/{item.uuid}')['clientId'] for item in items[0]]
+
+        def roles(application):
+            return self.admin.get(f'/users/{self.user.uuid}/role-mappings')['clientMappings'][application]['mappings']
+
+        role = Role.objects.create(name='Admin')
+        items = [create(title)]
+        application, client = items[0]
+        sync_items()
+        self.assertEqual(client_ids(), [slug, f'{slug}-web'])
+        self.user.application_roles.add(application.applicationrole_set.get())
+        self.sync(self.user)
+        self.assertEqual([role['name'] for role in roles(slug)], ['Admin'])
+
+        # a new title: the roles stay with the user and get into the tokens, the client id for the login doesn't change
+        application.title = f'{title} new'
+        application.save()
+        sync_items()
+        self.assertEqual(client_ids(), [f'{slug}-new', f'{slug}-web'])
+        self.assertEqual([role['name'] for role in roles(f'{slug}-new')], ['Admin'])
+        self.assertEqual(self.sync(self.user), [])
+        mapper = next(m for m in self.admin.get(f'/clients/{client.uuid}')['protocolMappers'] if m['name'] == 'roles')
+        self.assertEqual(mapper['config']['usermodel.clientRoleMapping.clientId'], f'{slug}-new')
+
+        # another application with the same name
+        items.append(create(f'{title} NEW'))
+        sync_items()
+        self.assertEqual(client_ids(), [f'{slug}-new-{application.uuid.hex[:8]}', f'{slug}-web'])
+        self.assertEqual(self.sync(self.user), [])
+
+        # deleted and created again
+        other, other_client = items.pop()
+        old = other.uuid
+        for deleted in (other_client, other):
+            uuid = deleted.uuid
+            deleted.delete()
+            self.assertEqual(len(sync.disable_client(self.admin, uuid)), 1)
+            self.assertEqual(sync.disable_client(self.admin, uuid), [])
+        self.assertIn('-deleted-', self.admin.get(f'/clients/{old}')['clientId'])
+        items.append(create(f'{title} NEW'))
+        sync_items()
+        self.assertEqual(items[1][1].keycloak_client_id, f'{slug}-new-{items[1][0].uuid.hex[:8]}-web')
+
+    def create_shop(self, title=None, **kwargs):
+        """An application with one role that belongs to the service account of its client"""
+        application = Application.objects.create(title=title or f'Shop {uuid4().hex[:8]}')
+        application_role = ApplicationRole.objects.create(application=application, role=Role.objects.get_or_create(name='Admin')[0])
+        client = Client.objects.create(name='x', application=application, type='service', **kwargs)
+        client.ensure_service_user_exists()
+        client.user.application_roles.add(application_role)
+        return application, client
+
+    def sync_shop(self, application, client):
+        client.refresh_from_db()
+        return sync_application(self.admin, application) + sync_client(self.admin, client)
+
+    def get_token_roles(self, client):
+        client_id = self.admin.get(f'/clients/{client.uuid}')['clientId']
+        token = _send('POST', endpoint('token'), data={'grant_type': 'client_credentials', 'client_id': client_id,
+                                                       'client_secret': client.client_secret}).json()['access_token']
+        return jwt.decode(token, options={'verify_signature': False}).get('roles')
+
+    def test_deactivated_before_it_was_deleted(self):
+        application, client = self.create_shop()
+        self.sync_shop(application, client)
+        client_id = client.keycloak_client_id
+        application.is_active = client.is_active = False
+        application.save()
+        client.save()
+        self.sync_shop(application, client)
+        # deactivated is not deleted
+        self.assertEqual(self.admin.get(f'/clients/{client.uuid}')['clientId'], client_id)
+        client.delete()
+        application.delete()
+        changes = sync.disable_missing_clients(self.admin)
+        self.assertIn(f'client {client_id} disabled, it does not exist in the SSO', changes)
+        self.assertEqual(sync.disable_missing_clients(self.admin), [])
+        new, new_client = self.create_shop(application.title)
+        self.sync_shop(new, new_client)
+        self.assertEqual(new_client.keycloak_client_id, client_id)
+
+    def test_deleted_and_created_again_in_one_run(self):
+        application, client = self.create_shop()
+        self.sync_shop(application, client)
+        client.delete()
+        application.delete()
+        new, new_client = self.create_shop(application.title)
+        out = StringIO()
+        call_command('keycloak_sync', username=[self.user.username], max_removed=100, stdout=out, stderr=out)
+        self.assertEqual(self.admin.get(f'/clients/{new_client.uuid}')['clientId'], client.keycloak_client_id)
+
+        with override_settings(SSO_KEYCLOAK_SYNC=True):
+            on_save.connect()
+            on_save.changes.clear()
+            new_client.delete()
+            new.delete()
+            last, last_client = self.create_shop(application.title)
+            on_save.sync_changes()
+        self.assertEqual(self.admin.get(f'/clients/{last_client.uuid}')['clientId'], client.keycloak_client_id)
+        self.assertEqual(self.get_token_roles(last_client), ['Admin'])
+
+    def test_swapped_titles(self):
+        shops = [self.create_shop(), self.create_shop()]
+        for shop in shops:
+            self.sync_shop(*shop)
+        (a, a_client), (b, b_client) = shops
+        titles = a.title, b.title
+        Application.objects.filter(pk=a.pk).update(title='x')
+        Application.objects.filter(pk=b.pk).update(title=titles[0])
+        Application.objects.filter(pk=a.pk).update(title=titles[1])
+        for application, _ in shops:
+            application.refresh_from_db()
+            sync_application(self.admin, application)
+            # already now, before the clients are synced
+            self.assertEqual([self.get_token_roles(client) for _, client in shops], [['Admin'], ['Admin']])
+        slugs = [self.admin.get(f'/clients/{application.uuid}')['clientId'] for application, _ in shops]
+        self.assertEqual(slugs, [title.lower().replace(' ', '-') for title in reversed(titles)])
+        for shop in shops:
+            self.assertEqual(self.sync_shop(*shop), [])
+
+    def test_roles_if_the_client_can_not_be_synced(self):
+        application, client = self.create_shop()
+        self.sync_shop(application, client)
+        client.post_logout_redirect_uris = 'https://*'
+        client.save()
+        application.title += ' new'
+        application.save()
+        sync_application(self.admin, application)
+        self.assertEqual(self.get_token_roles(client), ['Admin'])
+        # the same if it was missed before
+        path = f'/clients/{client.uuid}'
+        mapper = next(m for m in self.admin.get(path)['protocolMappers'] if m['name'] == 'roles')
+        mapper['config']['usermodel.clientRoleMapping.clientId'] = 'old'
+        self.admin.realm('PUT', f"{path}/protocol-mappers/models/{mapper['id']}", json=mapper)
+        self.assertIsNone(self.get_token_roles(client))
+        with self.assertRaises(ValueError):
+            sync_client(self.admin, client)
+        self.assertEqual(self.get_token_roles(client), ['Admin'])
+
+    def test_lost_client_id(self):
+        application, client = self.create_shop()
+        self.sync_shop(application, client)
+        client_id = client.keycloak_client_id
+        application.title += ' new'
+        application.save()
+        Client.objects.filter(pk=client.pk).update(keycloak_client_id='')
+        self.sync_shop(application, client)
+        self.assertEqual(client.keycloak_client_id, client_id)
+
+    def test_foreign_client_is_not_changed(self):
+        application, client = self.create_shop()
+        client.keycloak_client_id = f'foreign-{uuid4().hex[:8]}'
+        client.save()
+        sync_application(self.admin, application)
+        path = '/clients/' + self.admin.realm('POST', '/clients', json={'clientId': client.keycloak_client_id}).headers['Location'].rsplit('/', 1)[1]
+        before = self.admin.get(path)
+        with self.assertRaises(KeycloakError):
+            sync_client(self.admin, client)
+        self.assertEqual(self.admin.get(path), before)
+
     def test_changed_username(self):
         self.sync(self.user)
         self.user.username = f'New-{uuid4().hex[:8]}'
@@ -814,13 +1099,13 @@ class KeycloakTests(TestCase):
         self.sync(self.user)
         other = self.create_user()
         self.sync(other)
-        client_id, user_id = client.uuid.hex, str(self.user.uuid)
+        client_id, client_pk, user_id = client.keycloak_client_id, client.uuid, str(self.user.uuid)
         client.delete()
         self.user.delete()
         # the realm also has the clients and users of the other tests, which do not exist any more
         self.assertIn(f'client {client_id} disabled, it does not exist in the SSO', sync.disable_missing_clients(self.admin))
         self.assertIn(f'user {user_id} disabled, it does not exist in the SSO', sync.disable_missing_users(self.admin))
-        self.assertFalse(self.admin.get('/clients', clientId=client_id)[0]['enabled'])
+        self.assertFalse(self.admin.get(f'/clients/{client_pk}')['enabled'])
         self.assertFalse(self.admin.get(f'/users/{user_id}')['enabled'])
         self.assertTrue(self.admin.get(f'/users/{other.uuid}')['enabled'])
         self.assertTrue(self.admin.get('/clients', clientId='sso')[0]['enabled'])
@@ -928,19 +1213,19 @@ class KeycloakTests(TestCase):
         client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb')
         self.user.application_roles.add(application_role)
         on_save.sync_changes()
-        self.assertEqual(self.admin.get('/clients', clientId=client.uuid.hex)[0]['name'], 'c')
+        self.assertEqual(self.admin.get(f'/clients/{client.uuid}')['name'], 'c')
         self.assertEqual(self.sync(self.user), [])
 
         client.name = 'new'
         client.save()
         self.client.get(reverse('home'))  # request_started forgets, what was changed outside of a request
-        self.assertEqual(self.admin.get('/clients', clientId=client.uuid.hex)[0]['name'], 'c')
+        self.assertEqual(self.admin.get(f'/clients/{client.uuid}')['name'], 'c')
 
         application.is_active = False
         application.save()
         client.save()
         on_save.sync_changes()
-        self.assertFalse(self.admin.get('/clients', clientId=client.uuid.hex)[0]['enabled'])
+        self.assertFalse(self.admin.get(f'/clients/{client.uuid}')['enabled'])
 
         with self.settings(SSO_KEYCLOAK_URL='http://127.0.0.1:1'), self.assertLogs('sso.keycloak.on_save', 'ERROR'):
             client.save()
@@ -982,13 +1267,13 @@ class KeycloakTests(TestCase):
         self.user.application_roles.add(application_role)
         self.sync(self.user)
 
-        params = {'client_id': client.uuid.hex, 'response_type': 'code', 'scope': 'openid', 'redirect_uri': 'http://localhost/cb'}
+        params = {'client_id': client.keycloak_client_id, 'response_type': 'code', 'scope': 'openid', 'redirect_uri': 'http://localhost/cb'}
         page = self.browser.get(f"{endpoint('auth')}?{urlencode(params)}")
         response = self.submit_password(page, self.user)
         code = parse_qs(urlsplit(response.headers['Location']).query)['code'][0]
         tokens = _send('POST', endpoint('token'), data={
             'grant_type': 'authorization_code', 'code': code, 'redirect_uri': 'http://localhost/cb',
-            'client_id': client.uuid.hex, 'client_secret': client.client_secret}).json()
+            'client_id': client.keycloak_client_id, 'client_secret': client.client_secret}).json()
         claims = jwt.decode(tokens['id_token'], options={'verify_signature': False})
         self.assertEqual(claims['roles'], [application_role.role.name])
         self.assertEqual(claims['sub'], str(self.user.uuid))
@@ -999,7 +1284,7 @@ class KeycloakTests(TestCase):
         client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb http://localhost/cb',
                                        scopes='openid profile picture offline_access')
         sync_client(self.admin, client)
-        path = f"/clients/{self.admin.get('/clients', clientId=client.uuid.hex)[0]['id']}"
+        path = f"/clients/{self.admin.get(f'/clients/{client.uuid}')['id']}"
 
         def scopes(kind):
             return {scope['name'] for scope in self.admin.get(f'{path}/{kind}-client-scopes')}
@@ -1007,11 +1292,11 @@ class KeycloakTests(TestCase):
         self.assertEqual(scopes('default'), {'basic', 'acr'})
         self.assertEqual(scopes('optional'), {'profile', 'offline_access'})
 
-        # a new notation of the client id and other settings don't create a second client
-        client.client_id_format, client.scopes, client.type = 'dashed', 'openid email', 'native'
+        # a new client id and other settings don't create a second client
+        client.keycloak_client_id, client.scopes, client.type = f'new-{uuid4().hex}', 'openid email', 'native'
         self.assertEqual(sync_client(self.admin, client), ['client updated', 'optional scopes: email'])
         self.assertEqual(sync_client(self.admin, client), [])
-        self.assertEqual(self.admin.get(path)['clientId'], str(client.uuid))
+        self.assertEqual(self.admin.get(path)['clientId'], client.keycloak_client_id)
         self.assertTrue(self.admin.get(path)['publicClient'])
         client.application = None
         self.assertEqual(sync_client(self.admin, client), ['claim roles updated'])
@@ -1046,6 +1331,6 @@ class KeycloakTests(TestCase):
         sync_application(self.admin, application)
         self.assertIn(f'roles added: {application_role.role.name}', sync_client(self.admin, client))
         self.assertEqual(sync_client(self.admin, client), [])
-        token = _send('POST', endpoint('token'), data={'grant_type': 'client_credentials', 'client_id': client.uuid.hex,
+        token = _send('POST', endpoint('token'), data={'grant_type': 'client_credentials', 'client_id': client.keycloak_client_id,
                                                        'client_secret': client.client_secret}).json()['access_token']
         self.assertEqual(jwt.decode(token, options={'verify_signature': False})['roles'], [application_role.role.name])
