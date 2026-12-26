@@ -212,6 +212,9 @@ def client_representation(client):
         # without it a token has only the roles of the own application
         'fullScopeAllowed': False,
         'redirectUris': redirect_uris,
+        # Browsers may call the token endpoint from the addresses of the redirect uris. Without it Keycloak only looks at the
+        # redirect uris when the client is created, not when they change.
+        'webOrigins': ['+'],
         'attributes': {
             CLIENT_MARKER: client.uuid.hex,
             'post.logout.redirect.uris': '##'.join(uri for uri in post_logout_redirect_uris

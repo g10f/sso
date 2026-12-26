@@ -1563,6 +1563,26 @@ class KeycloakTests(TestCase):
         with self.assertRaises(ValueError):
             sync_client(self.admin, client)
 
+    def test_browser_app_after_a_change_of_the_redirect_uri(self):
+        """The browser may only call the token endpoint from the addresses of the current redirect uris."""
+        def allowed_origin(origin):
+            # The code is wrong, but the answer already shows if the browser may read it.
+            response = requests.post(endpoint('token'), timeout=10, headers={'Origin': origin}, data={
+                'grant_type': 'authorization_code', 'client_id': client.keycloak_client_id, 'code': 'x',
+                'redirect_uri': f'{origin}/cb', 'code_verifier': 'x' * 43})
+            return response.headers.get('Access-Control-Allow-Origin')
+
+        client = Client.objects.create(name='c', type='javascript', redirect_uris='https://old.example.com/cb')
+        sync_client(self.admin, client)
+        self.assertEqual(allowed_origin('https://old.example.com'), 'https://old.example.com')
+        self.assertIsNone(allowed_origin('https://new.example.com'))
+
+        client.redirect_uris = 'https://new.example.com/cb'
+        self.assertEqual(sync_client(self.admin, client), ['client updated'])
+        self.assertEqual(sync_client(self.admin, client), [])
+        self.assertEqual(allowed_origin('https://new.example.com'), 'https://new.example.com')
+        self.assertIsNone(allowed_origin('https://old.example.com'))
+
     def test_service_client_gets_its_roles(self):
         application = Application.objects.create(title=uuid4().hex)
         application_role = ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
