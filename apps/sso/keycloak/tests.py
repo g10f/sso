@@ -28,7 +28,6 @@ import requests
 from pyquery import PyQuery
 
 from django.apps import apps
-from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import Argon2PasswordHasher, make_password
@@ -158,7 +157,6 @@ class LoginRedirectTests(TestCase):
         url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
         page = self.client.get(reverse('accounts:update_user', args=[user.uuid.hex]))
         self.assertContains(page, url)
-        self.assertEqual('disable_otp' in page.content.decode(), not settings.SSO_KEYCLOAK_LOGIN)
         self.assertContains(self.client.get(url), 'method="post"')
         with patch('sso.keycloak.sync.reset_second_factor', **{'return_value': 1, **patched}):
             response = self.client.post(url, follow=True)

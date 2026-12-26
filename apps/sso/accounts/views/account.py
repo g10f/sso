@@ -487,15 +487,6 @@ def _update_standard_user(request, user, template='accounts/application/update_u
                 success_url = reverse('accounts:update_user', args=[user.uuid.hex])
             elif "_remove_org" in request.POST:
                 msg = _('The %(name)s "%(obj)s" was removed from the organisation successfully.') % msg_dict
-            elif "disable_otp" in request.POST and settings.SSO_KEYCLOAK_LOGIN:
-                # an old page, the devices are at Keycloak now
-                success_url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
-            elif "disable_otp" in request.POST:
-                if not request.user.has_perm("accounts.reset_user_2fa"):
-                    raise PermissionDenied
-                user.sso_auth_profile.is_otp_enabled = False
-                user.sso_auth_profile.save()
-                msg = format_html(_('For {name} "{obj}" 2fa was disabled.'), **msg_dict)
             else:
                 msg = format_html(_('The {name} "{obj}" was saved successfully.'), **msg_dict)
             if msg:
@@ -526,7 +517,6 @@ def _update_standard_user(request, user, template='accounts/application/update_u
     context = {'form': form, 'errors': errors, 'formsets': formsets, 'media': media, 'active': active,
                'usernotes': usernote_set,
                'editable_created_by_users': accessible_created_by_users,
-               'is_keycloak_login': settings.SSO_KEYCLOAK_LOGIN,
                # at Keycloak it is not known here whether the user has a device
                'can_reset_2fa': (settings.SSO_KEYCLOAK_LOGIN or user.device_set.exists()) and request.user.can_reset_2fa(user),
                'logged_in': logged_in, 'is_validation_period_active': is_validation_period_active(user_organisation),
@@ -563,15 +553,6 @@ def _update_center_account(request, user, template='accounts/application/update_
             elif "_activate" in request.POST:
                 msg = _('The %(name)s "%(obj)s" was activated successfully.') % msg_dict
                 success_url = reverse('accounts:update_user', args=[user.uuid.hex])
-            elif "disable_otp" in request.POST and settings.SSO_KEYCLOAK_LOGIN:
-                # an old page, the devices are at Keycloak now
-                success_url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
-            elif "disable_otp" in request.POST:
-                if not request.user.has_perm("accounts.reset_user_2fa"):
-                    raise PermissionDenied
-                user.sso_auth_profile.is_otp_enabled = False
-                user.sso_auth_profile.save()
-                msg = format_html(_('For {name} "{obj}" 2fa was disabled.'), **msg_dict)
             else:
                 msg = format_html(_('The {name} "{obj}" was saved successfully.'), **msg_dict)
             if msg:
@@ -593,7 +574,6 @@ def _update_center_account(request, user, template='accounts/application/update_
     context = {'form': form, 'media': media, 'errors': errors, 'active': active,
                'usernotes': usernote_set,
                'editable_created_by_users': accessible_created_by_users,
-               'is_keycloak_login': settings.SSO_KEYCLOAK_LOGIN,
                # at Keycloak it is not known here whether the user has a device
                'can_reset_2fa': (settings.SSO_KEYCLOAK_LOGIN or user.device_set.exists()) and request.user.can_reset_2fa(user),
                'logged_in': logged_in, 'title': _('Change user')}
