@@ -39,12 +39,10 @@ class Command(BaseCommand):
         # first, a new client or application may have the same name
         self.run('deleted clients', sync.disable_missing_clients, admin, max_removed)
         clients = Client.objects.select_related('application', 'user')
+        # all applications before the clients: the service account of a client can have roles of other applications
         for application in self.fresh(Application.objects.all()):
             self.run(application.title, sync.sync_application, admin, application)
-            # right after it: when the application was renamed, its clients get no roles until they are synced
-            for client in self.fresh(clients.filter(application=application)):
-                self.run(client.name, sync.sync_client, admin, client)
-        for client in self.fresh(clients.filter(application=None)):
+        for client in self.fresh(clients):
             self.run(client.name, sync.sync_client, admin, client)
         self.run('centers', sync.sync_groups, admin, max_removed)
 

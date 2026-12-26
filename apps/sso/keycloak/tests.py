@@ -1254,6 +1254,18 @@ class KeycloakTests(TestCase):
         call_command('keycloak_sync', username=[self.user.username], stdout=out)
         self.assertNotIn("'changed': 1", out.getvalue().replace("'unchanged'", ''))
 
+    def test_service_account_with_roles_of_a_later_application(self):
+        client = self.create_shop()[1]
+        later = self.create_shop()[0]
+        client.user.application_roles.add(later.applicationrole_set.get())
+        out = StringIO()
+        # raises CommandError if there are warnings
+        call_command('keycloak_sync', username=[self.user.username], max_removed=100, stdout=out)
+        self.assertIn("'warnings': 0", out.getvalue())
+        account = self.admin.get(f'/clients/{client.uuid}/service-account-user')
+        roles = self.admin.get(f"/users/{account['id']}/role-mappings")['clientMappings']
+        self.assertIn(str(later.uuid), [mapping['id'] for mapping in roles.values()])
+
     def test_client_gets_roles_and_id(self):
         """A migrated client: roles as a list, sub is the UUID of the SSO with dashes."""
         application = Application.objects.create(title=uuid4().hex)
