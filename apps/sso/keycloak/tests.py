@@ -28,8 +28,11 @@ import requests
 from pyquery import PyQuery
 
 from django.apps import apps
+from django.conf import settings
+from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import Argon2PasswordHasher, make_password
+from django.contrib.auth.models import Permission
 from django.core import mail
 from django.core.management import CommandError, call_command
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
@@ -143,6 +146,107 @@ class LoginRedirectTests(TestCase):
         request._messages.add.assert_called_once()
         user.refresh_from_db()
         self.assertTrue(user.check_password(PASSWORD))
+
+    def reset_second_factor(self, is_center=False, **patched):
+        """An admin opens the user form, follows the link and confirms. Returns the user and the messages for the admin."""
+        get_user_model().objects.create_superuser('admin', PASSWORD)
+        self.client.login(username='admin', password=PASSWORD)
+        user = get_user_model().objects.create_user('lost', PASSWORD, is_center=is_center)
+        user.create_primary_email('lost@example.com', confirmed=True)
+        TOTPDevice.objects.create(user=user, name='lost phone', confirmed=True, key='00')
+        Profile.objects.create(user=user, is_otp_enabled=True)
+        url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
+        page = self.client.get(reverse('accounts:update_user', args=[user.uuid.hex]))
+        self.assertContains(page, url)
+        self.assertEqual('disable_otp' in page.content.decode(), not settings.SSO_KEYCLOAK_LOGIN)
+        self.assertContains(self.client.get(url), 'method="post"')
+        with patch('sso.keycloak.sync.reset_second_factor', **{'return_value': 1, **patched}):
+            response = self.client.post(url, follow=True)
+        return user, [str(message) for message in response.context['messages']]
+
+    def assertLogged(self, user, message):
+        self.assertTrue(LogEntry.objects.filter(object_id=user.pk, change_message__contains=message).exists())
+
+    def test_reset_of_the_second_factor(self):
+        user, messages = self.reset_second_factor()
+        self.assertEqual(len(messages), 1)
+        self.assertIn('was reset', messages[0])
+        self.assertFalse(TOTPDevice.objects.exists())
+        self.assertFalse(Profile.objects.filter(user=user).exists())
+        self.assertEqual([m.to for m in mail.outbox], [['lost@example.com']])
+        self.assertIn(security_page(), mail.outbox[0].body)
+        self.assertLogged(user, '"2fa reset"')
+
+    @override_settings(SSO_KEYCLOAK_LOGIN=False)
+    def test_reset_without_keycloak(self):
+        with patch('sso.keycloak.account.KeycloakAdmin') as admin:
+            user, messages = self.reset_second_factor(side_effect=AssertionError)
+        admin.assert_not_called()
+        self.assertIn('was reset', messages[0])
+        self.assertFalse(TOTPDevice.objects.exists())
+        self.assertIn(f"http://testserver{reverse('auth:mfa-detail')}", mail.outbox[0].body)
+        self.assertLogged(user, '"2fa reset"')
+        # without a device there is no button any more
+        self.assertNotContains(self.client.get(reverse('accounts:update_user', args=[user.uuid.hex])), '/2fa/reset/')
+
+    def test_reset_for_a_center_account(self):
+        self.assertIn('was reset', self.reset_second_factor(is_center=True)[1][0])
+
+    def test_reset_without_mail(self):
+        """The devices are deleted in Keycloak, so an error of the mail server must not undo the rest."""
+        with patch('sso.accounts.models.user.send_mail', side_effect=OSError), self.assertLogs('sso.accounts.email', 'ERROR'):
+            user, messages = self.reset_second_factor()
+        self.assertEqual(len(messages), 2)
+        self.assertFalse(TOTPDevice.objects.exists())
+        self.assertLogged(user, '"2fa reset"')
+
+    def test_reset_that_fails(self):
+        with self.assertLogs('sso.keycloak.account', 'ERROR'):
+            user, messages = self.reset_second_factor(side_effect=KeycloakError('x'))
+        self.assertIn('try again', messages[0])
+        self.assertTrue(TOTPDevice.objects.exists())
+        self.assertFalse(any(m.to == ['lost@example.com'] for m in mail.outbox))
+        self.assertLogged(user, '"2fa reset failed"')
+
+    def test_nothing_to_reset(self):
+        user, _ = self.reset_second_factor()
+        mail.outbox.clear()
+        with patch('sso.keycloak.sync.reset_second_factor', return_value=0):
+            self.client.post(reverse('accounts:reset_second_factor', args=[user.uuid.hex]))
+        self.assertEqual(mail.outbox, [])
+
+    def test_reset_only_up_to_the_own_level(self):
+        association = Association.objects.create(name='a')
+        country = OrganisationCountry.objects.create(association=association, country=Country.objects.create(
+            name='A', printable_name='A', iso2_code='XA', iso3_code='XA', continent='EU'))
+        region = AdminRegion.objects.create(name='North', organisation_country=country, slug='north')
+        center = Organisation.objects.create(name='c', association=association, organisation_country=country, admin_region=region)
+        reset, everybody = (Permission.objects.get(codename=name) for name in ('reset_user_2fa', 'access_all_users'))
+
+        def create(name, relation=None, scope=None, permissions=()):
+            user = get_user_model().objects.create_user(name, PASSWORD)
+            Membership.objects.create(user=user, organisation=center, primary=True)
+            if relation:
+                getattr(user, relation).add(scope)
+            user.user_permissions.add(*permissions)
+            return get_user_model().objects.get(pk=user.pk)  # without cached permissions
+
+        users = [create('user'), create('region', 'admin_regions', region, [reset]),
+                 create('country', 'admin_organisation_countries', country, [reset]),
+                 create('association', 'admin_associations', association, [reset]), create('global', permissions=[reset, everybody])]
+        for level, admin in enumerate(users):
+            self.assertEqual(admin.admin_level, level)
+            allowed = [user.username for user in users if admin.can_reset_2fa(user)]
+            # the first one has no permission at all
+            self.assertEqual(allowed, [user.username for user in users[:level + 1]] if level else [])
+
+        # another admin of the same level, and the page itself
+        self.assertTrue(users[1].can_reset_2fa(create('region2', 'admin_regions', region)))
+        self.client.login(username='region', password=PASSWORD)
+        for user, status in ((users[0], 200), (users[2], 403)):
+            url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
+            self.assertEqual(self.client.get(url).status_code, status)
+        self.assertEqual(self.client.post(url).status_code, 403)
 
     def test_second_factor_belongs_to_the_user_of_the_session(self):
         self.finish_login(amr=['otp'])
@@ -444,6 +548,32 @@ class KeycloakTests(TestCase):
             page = self.browser.get(page.headers['Location'], allow_redirects=False)
         self.assertNotIn('totpSecret', page.text)
         self.assertTrue(PyQuery(page.text)('form#webauth'))
+
+    @override_settings(SSO_ADMIN_MFA_REQUIRED=True)
+    def test_reset_of_the_second_factor(self):
+        device = self.add_totp(self.user)
+        admin = self.make_admin(self.user)
+        self.sync(admin)
+        page = self.submit_password(self.open_login(), admin)
+        self.back_to_sso(self.submit(page, otp=self.token(device)))
+
+        path = f'/users/{admin.uuid}'
+        key = {'credentialId': 'AAAA', 'aaguid': str(uuid4()), 'credentialPublicKey': 'AAAA', 'counter': 0,
+               'attestationStatementFormat': 'none', 'transports': []}
+        self.admin.realm('PUT', path, json={**self.admin.get(path), 'credentials': [
+            {'type': kind, 'userLabel': kind, 'secretData': '{}', 'credentialData': json.dumps(key)}
+            for kind in ('webauthn', 'webauthn-passwordless')]})
+        self.assertEqual(sync.reset_second_factor(self.admin, admin), 3)
+        self.assertEqual([c['type'] for c in self.admin.get(f'/users/{admin.uuid}/credentials')], ['password'])
+        self.assertEqual(self.admin.get(f'/users/{admin.uuid}/sessions'), [])
+        self.assertEqual(sync.reset_second_factor(self.admin, admin), 0)  # can be repeated
+        with self.assertRaises(ValueError):
+            sync.reset_second_factor(self.admin, self.create_user())  # not synced
+
+        # an administrator still has to have a second factor
+        self.client, self.browser = SSOClient(), Browser()
+        self.back_to_sso(self.set_up_totp(self.submit_password(self.open_login(), admin)))
+        self.assertLoggedIn(admin, is_verified=True)
 
     def test_user_can_use_the_account_console(self):
         self.sync(self.user)

@@ -22,10 +22,11 @@ from django.utils.module_loading import import_string
 from django.utils.translation import gettext_lazy as _
 from django.views.generic import DeleteView
 from l10n.models import Country
-from sso.accounts.email import send_account_created_email
+from sso.accounts.email import send_2fa_reset_email, send_account_created_email
 from sso.accounts.forms import UserEmailForm, AppAdminUserProfileForm, CenterProfileForm
 from sso.accounts.models import User, UserEmail, RoleProfile
 from sso.auth.decorators import admin_login_required
+from sso.auth.models import Device, Profile
 from sso.forms.helpers import ChangedDataList, log_change, ErrorList, get_media_errors_and_active_form
 from sso.oauth2.models import allowed_hosts
 from sso.organisations.models import Organisation, is_validation_period_active
@@ -384,6 +385,40 @@ def add_user_done(request, uuid, template='accounts/application/add_user_done.ht
     return render(request, template, data)
 
 
+@admin_login_required
+def reset_second_factor(request, uuid, template='accounts/application/reset_second_factor.html'):
+    """
+    Deletes all devices, e.g. after a lost phone. A page of its own and not a button of the user form: the form would save a
+    changed email address together with the reset, and the warning mail would go there.
+    """
+    user = get_object_or_404(get_user_model(), uuid=uuid)
+    if not request.user.can_reset_2fa(user):
+        raise PermissionDenied
+    url = reverse('accounts:update_user', args=[user.uuid.hex])
+    if request.method != 'POST':
+        return render(request, template, {'object': user, 'cancel_url': url, 'title': _('Reset 2-step verification')})
+
+    removed = 0
+    if settings.SSO_KEYCLOAK_LOGIN:
+        from sso.keycloak import account as keycloak_account
+        removed = keycloak_account.reset_second_factor(user, request)
+        if removed is None:  # an error, the message is already there
+            log_change(request, user, '"2fa reset failed"')
+            return HttpResponseRedirect(url)
+    # With the login at Keycloak as well, otherwise a lost device would be valid again after the way back.
+    removed += Device.objects.filter(user=user).delete()[0]
+    Profile.objects.filter(user=user).delete()
+
+    if removed:
+        log_change(request, user, '"2fa reset"')
+        messages.success(request, _('The 2-step verification of %(user)s was reset and all devices were deleted.') % {'user': user})
+        if not send_2fa_reset_email(user, request):
+            messages.warning(request, _('The user could not be informed by email. Please make sure that the user knows about it.'))
+    else:
+        messages.info(request, _('%(user)s has no 2-step verification.') % {'user': user})
+    return HttpResponseRedirect(url)
+
+
 def _update_standard_user(request, user, template='accounts/application/update_user_form.html'):
     if user.useremail_set.count() == 0:
         useremail_extra = 1
@@ -452,6 +487,9 @@ def _update_standard_user(request, user, template='accounts/application/update_u
                 success_url = reverse('accounts:update_user', args=[user.uuid.hex])
             elif "_remove_org" in request.POST:
                 msg = _('The %(name)s "%(obj)s" was removed from the organisation successfully.') % msg_dict
+            elif "disable_otp" in request.POST and settings.SSO_KEYCLOAK_LOGIN:
+                # an old page, the devices are at Keycloak now
+                success_url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
             elif "disable_otp" in request.POST:
                 if not request.user.has_perm("accounts.reset_user_2fa"):
                     raise PermissionDenied
@@ -488,6 +526,9 @@ def _update_standard_user(request, user, template='accounts/application/update_u
     context = {'form': form, 'errors': errors, 'formsets': formsets, 'media': media, 'active': active,
                'usernotes': usernote_set,
                'editable_created_by_users': accessible_created_by_users,
+               'is_keycloak_login': settings.SSO_KEYCLOAK_LOGIN,
+               # at Keycloak it is not known here whether the user has a device
+               'can_reset_2fa': (settings.SSO_KEYCLOAK_LOGIN or user.device_set.exists()) and request.user.can_reset_2fa(user),
                'logged_in': logged_in, 'is_validation_period_active': is_validation_period_active(user_organisation),
                'title': _('Change user')}
     return render(request, template, context)
@@ -522,6 +563,9 @@ def _update_center_account(request, user, template='accounts/application/update_
             elif "_activate" in request.POST:
                 msg = _('The %(name)s "%(obj)s" was activated successfully.') % msg_dict
                 success_url = reverse('accounts:update_user', args=[user.uuid.hex])
+            elif "disable_otp" in request.POST and settings.SSO_KEYCLOAK_LOGIN:
+                # an old page, the devices are at Keycloak now
+                success_url = reverse('accounts:reset_second_factor', args=[user.uuid.hex])
             elif "disable_otp" in request.POST:
                 if not request.user.has_perm("accounts.reset_user_2fa"):
                     raise PermissionDenied
@@ -549,6 +593,9 @@ def _update_center_account(request, user, template='accounts/application/update_
     context = {'form': form, 'media': media, 'errors': errors, 'active': active,
                'usernotes': usernote_set,
                'editable_created_by_users': accessible_created_by_users,
+               'is_keycloak_login': settings.SSO_KEYCLOAK_LOGIN,
+               # at Keycloak it is not known here whether the user has a device
+               'can_reset_2fa': (settings.SSO_KEYCLOAK_LOGIN or user.device_set.exists()) and request.user.can_reset_2fa(user),
                'logged_in': logged_in, 'title': _('Change user')}
     return render(request, template, context)
 

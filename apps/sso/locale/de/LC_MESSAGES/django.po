@@ -3346,3 +3346,43 @@ msgstr "Die E-Mail zum Setzen des Passworts konnte nicht gesendet werden. Die Pe
 #: sso/accounts/admin.py
 msgid "Passwords are managed in Keycloak. Please change it in the admin console there."
 msgstr "Passwörter werden in Keycloak verwaltet. Bitte ändere es dort in der Administrationsoberfläche."
+
+#: sso/keycloak/account.py
+msgid "The user is not yet in Keycloak, so there is no 2-step verification to reset."
+msgstr "Der Benutzer ist noch nicht in Keycloak, daher gibt es keine 2-Faktor Authentifizierung zum Zurücksetzen."
+
+msgid "The 2-step verification could not be reset, or only some of the devices were deleted. Please try again."
+msgstr "Die 2-Faktor Authentifizierung konnte nicht zurückgesetzt werden, oder es wurden nur einige der Geräte gelöscht. Bitte versuche es noch einmal."
+
+#: sso/accounts/views/account.py
+#, python-format
+msgid "The 2-step verification of %(user)s was reset and all devices were deleted."
+msgstr "Die 2-Faktor Authentifizierung von %(user)s wurde zurückgesetzt und alle Geräte wurden gelöscht."
+
+msgid "The user could not be informed by email. Please make sure that the user knows about it."
+msgstr "Der Benutzer konnte nicht per E-Mail informiert werden. Bitte stelle sicher, dass er davon weiß."
+
+#, python-format
+msgid "%(user)s has no 2-step verification."
+msgstr "%(user)s hat keine 2-Faktor Authentifizierung."
+
+#, python-format
+msgid "Reset the 2-step verification of %(object)s?"
+msgstr "2-Faktor Authentifizierung von %(object)s zurücksetzen?"
+
+msgid "All devices, security keys and passkeys of the user are deleted, e.g. after a lost phone. After that the password is enough to log in, and the user can set up a new device. The user gets an email about it. Please make sure that the request really comes from the user."
+msgstr "Alle Geräte, Security Keys und Passkeys des Benutzers werden gelöscht, z. B. wenn das Handy verloren wurde. Danach reicht das Passwort zur Anmeldung, und der Benutzer kann ein neues Gerät einrichten. Er wird per E-Mail darüber informiert. Bitte stelle sicher, dass die Anfrage wirklich vom Benutzer kommt."
+
+msgid "Reset 2-step verification"
+msgstr "2-Faktor Authentifizierung zurücksetzen"
+
+#, python-format
+msgid "2-step verification on %(site_name)s reset"
+msgstr "2-Faktor Authentifizierung auf %(site_name)s zurückgesetzt"
+
+#, python-format
+msgid "An administrator has reset the 2-step verification for your account %(username)s on %(site_name)s. All your registered devices and passkeys were removed. After you have signed in with your password, you can set up a new device here:"
+msgstr "Ein Administrator hat die 2-Faktor Authentifizierung für Dein Konto %(username)s auf %(site_name)s zurückgesetzt. Alle Deine registrierten Geräte und Passkeys wurden entfernt. Nach der Anmeldung mit Deinem Passwort kannst Du hier ein neues Gerät einrichten:"
+
+msgid "If you did not ask for this, please change your password immediately and contact your administrator."
+msgstr "Falls Du das nicht veranlasst hast, ändere bitte sofort Dein Passwort und wende Dich an Deinen Administrator."

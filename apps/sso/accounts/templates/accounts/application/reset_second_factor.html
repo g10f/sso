@@ -1,0 +1,22 @@
+{% extends "base_form.html" %}
+{% load i18n %}
+
+{% block title %}{{ title }}{% endblock %}
+
+{% block breadcrumb %}
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'home' %}">{% translate 'Home' %}</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'accounts:user_list' %}">{% translate 'User List' %}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ title }}</li>
+  </ol>
+{% endblock breadcrumb %}
+
+{% block form %}
+  <form class="form-horizontal" method="post">
+    {% csrf_token %}
+    <h1>{% blocktranslate %}Reset the 2-step verification of {{ object }}?{% endblocktranslate %}</h1>
+    <p>{% translate "All devices, security keys and passkeys of the user are deleted, e.g. after a lost phone. After that the password is enough to log in, and the user can set up a new device. The user gets an email about it. Please make sure that the request really comes from the user." %}</p>
+    <button type="submit" class="btn btn-danger">{% translate "Reset 2-step verification" %}</button>
+    <a class="btn btn-secondary" href="{{ cancel_url }}">{% translate 'Cancel' %}</a>
+  </form>
+{% endblock %}

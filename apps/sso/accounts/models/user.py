@@ -696,6 +696,30 @@ class User(AbstractBaseUser, PermissionsMixin):
         return True
 
     @property
+    def admin_level(self):
+        """How far the rights reach, for comparing two administrators. Administrators of single applications don't count."""
+        global_perms = ('access_all_users', 'app_admin_access_all_users', 'access_all_applications')
+        if self.is_superuser:
+            return 5
+        if self.is_staff or any(self.has_perm(f'accounts.{perm}') for perm in global_perms) \
+                or self.has_perm('organisations.access_all_organisations'):
+            return 4
+        if self.admin_associations.exists() or self.app_admin_associations.exists():
+            return 3
+        if self.admin_organisation_countries.exists() or self.app_admin_organisation_countries.exists():
+            return 2
+        if self.admin_regions.exists() or self.app_admin_regions.exists():
+            return 1
+        return 0
+
+    def can_reset_2fa(self, user):
+        """
+        Not for administrators of a higher level: after a reset the password is enough to set up a new device, so somebody
+        could take over an account with more rights. Not for inactive users, because they have no permissions to compare.
+        """
+        return user.is_active and self.has_user_access_and_perm(user.uuid, 'accounts.reset_user_2fa') and user.admin_level <= self.admin_level
+
+    @property
     def is_global_user_admin(self):
         # can access user data: name, email, center and roles for all users
         return self.is_user_admin and self.has_perm("accounts.access_all_users")

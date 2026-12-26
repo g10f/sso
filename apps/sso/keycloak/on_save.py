@@ -9,6 +9,7 @@ import logging
 import threading
 from collections import defaultdict
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.signals import request_finished, request_started
 from django.db.models.signals import m2m_changed, post_delete, post_save
@@ -114,6 +115,8 @@ def sync_changes(**kwargs):
     pks, groups = changes.pks, changes.groups
     deleted_clients, deleted_users = changes.deleted_clients, changes.deleted_users
     changes.clear()
+    if not settings.SSO_KEYCLOAK_SYNC:  # only in tests, otherwise the signals are not connected
+        return
     try:
         _sync(pks, groups, deleted_clients, deleted_users)
     except KeycloakNotReachable as e:

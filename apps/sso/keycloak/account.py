@@ -38,6 +38,20 @@ def managed_by_keycloak(page):
     return decorator
 
 
+def reset_second_factor(user, request):
+    """Returns the number of devices that were removed in Keycloak, or None with a message for the admin if it failed."""
+    try:
+        return sync.reset_second_factor(KeycloakAdmin(), user)
+    except (KeycloakError, ValueError) as e:
+        logger.error('The second factor of user %s could not be reset: %s', user.pk, e)
+        if isinstance(e, ValueError):
+            message = _('The user is not yet in Keycloak, so there is no 2-step verification to reset.')
+        else:
+            message = _('The 2-step verification could not be reset, or only some of the devices were deleted. Please try again.')
+        messages.error(request, message, fail_silently=True)
+        return None
+
+
 def send_password_email(user, request):
     """For a new user: Keycloak sends the mail with the link to set the password."""
     try:

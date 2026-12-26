@@ -618,6 +618,25 @@ def require_second_factor(admin, user):
     admin.realm('POST', f'/users/{user.uuid}/role-mappings/realm', json=[role])
 
 
+def reset_second_factor(admin, user):
+    """
+    Ends the sessions and removes all one-time password devices, security keys and passkeys, e.g. after a lost phone.
+    Returns the number of removed devices. If it breaks off it can be repeated.
+    """
+    current = admin.get_or_none(f'/users/{user.uuid}')
+    if current is None or current.get('attributes', {}).get(USER_MARKER) != ['true']:
+        raise ValueError(f'user {user.uuid} does not exist in Keycloak, or is not managed by the SSO')
+    _end_sessions(admin, user.uuid)
+    devices = [c for c in admin.get(f'/users/{user.uuid}/credentials') if c['type'] in ('otp', 'webauthn', 'webauthn-passwordless')]
+    for device in devices:
+        try:
+            admin.realm('DELETE', f"/users/{user.uuid}/credentials/{device['id']}")
+        except KeycloakError as e:
+            if e.status_code != 404:  # 404: removed by a second click at the same time
+                raise
+    return len(devices)
+
+
 def send_password_email(admin, user):
     """Keycloak sends the user a mail with a link to set a new password."""
     admin.realm('PUT', f'/users/{user.uuid}/execute-actions-email', json=['UPDATE_PASSWORD'],

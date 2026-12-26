@@ -1,0 +1,3 @@
+{% load i18n %}{% autoescape off %}
+{% blocktrans %}2-step verification on {{ site_name }} reset{% endblocktrans %}
+{% endautoescape %}

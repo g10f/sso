@@ -65,7 +65,11 @@
         {% endif %}
         <button type="submit" class="btn btn-primary">{% translate 'Save' %}</button>
 
-        {% if perms.accounts.reset_user_2fa and form.user.sso_auth_profile.is_otp_enabled %}
+        {% if can_reset_2fa %}
+          <a class="btn btn-danger" href="{% url 'accounts:reset_second_factor' form.user.uuid.hex %}">{% translate "Reset 2-step verification" %}</a>
+        {% endif %}
+
+        {% if not is_keycloak_login and perms.accounts.reset_user_2fa and form.user.sso_auth_profile.is_otp_enabled %}
           <button class="btn btn-danger" type="submit" name="disable_otp" >{% translate "Disable 2-step verification" %}</button>
         {% endif %}
 

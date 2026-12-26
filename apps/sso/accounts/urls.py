@@ -18,6 +18,7 @@ urlpatterns = [
     path('add/', account.add_user, name='add_user'),
     path('add/done/<sso.uuid:uuid>/', account.add_user_done, name="add_user_done"),
     path('<sso.uuid:uuid>/', account.update_user, name="update_user"),
+    path('<sso.uuid:uuid>/2fa/reset/', account.reset_second_factor, name="reset_second_factor"),
     path('<sso.uuid:uuid>/delete/', account.UserDeleteView.as_view(), name="delete_user"),
     path('<sso.uuid:uuid>/notes/delete/', usernote.UserNoteDeleteView.as_view(), name="delete_user_note"),
     path('app/admin/', account.AppAdminUserList.as_view(), name='app_admin_user_list'),

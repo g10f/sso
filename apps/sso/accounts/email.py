@@ -4,11 +4,13 @@ import logging
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator as default_pwd_reset_token_generator
 from django.contrib.sites.shortcuts import get_current_site
+from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django.utils.timezone import now
 from sso.accounts.tokens import email_confirm_token_generator
 from sso.utils.email import send_mail
+from sso.utils.url import get_base_url
 from sso.utils.translation import i18n_email_msg_and_subj
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,31 @@ def send_account_created_email(user, request, token_generator=default_pwd_reset_
 
     user.email_user(subject, message, reply_to=reply_to, fail_silently=settings.DEBUG, apply_async=apply_async,
                     countdown=countdown, bcc=reply_to)
+
+
+def send_2fa_reset_email(user, request, email_template_name='accounts/email/2fa_reset_email.txt',
+                         subject_template_name='accounts/email/2fa_reset_email_subject.txt'):
+    """
+    If the user did not ask an administrator for it (somebody else pretended to have lost the phone), this mail is the only
+    warning. Returns False if it could not be sent.
+    """
+    if user.primary_email() is None:
+        return False
+    if settings.SSO_KEYCLOAK_LOGIN:
+        from sso.keycloak.account import security_page
+        url = security_page()
+    else:
+        url = get_base_url(request) + reverse('auth:mfa-detail')
+    admin_email = request.user.primary_email()
+    c = {'first_name': user.first_name, 'username': user.username, 'site_name': settings.SSO_SITE_NAME, 'url': url}
+    language = user.language if user.language else settings.LANGUAGE_CODE
+    message, subject = i18n_email_msg_and_subj(c, email_template_name, subject_template_name, language)
+    try:
+        user.email_user(subject, message, reply_to=[admin_email.email] if admin_email else None)
+    except Exception:  # whatever is wrong with the mail server: an error would roll back the log entry of the reset
+        logger.exception('User %s was not informed about the reset of the second factor', user.pk)
+        return False
+    return True
 
 
 def send_useremail_confirmation(user_email, request, token_generator=email_confirm_token_generator,
