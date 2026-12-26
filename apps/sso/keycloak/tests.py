@@ -865,6 +865,61 @@ class KeycloakTests(TestCase):
             sync_groups(self.admin, max_removed=1)
         sync_groups(self.admin, max_removed=2)
 
+    def test_centers_with_the_same_name(self):
+        """Keycloak refuses two groups with the same name below the same parent."""
+        association = Association.objects.create(name='a')
+        country = OrganisationCountry.objects.create(association=association, country=Country.objects.create(
+            name='Aland', printable_name='Aland', iso2_code='XA', iso3_code='XA', continent='EU'))
+        regions = [AdminRegion.objects.create(name=name, organisation_country=country, slug=name) for name in ('North', 'South')]
+
+        def create(region):
+            return Organisation.objects.create(name='Same', association=association, organisation_country=country, admin_region=region)
+
+        def names():
+            groups = Lookup(self.admin).groups
+            return [groups[o.uuid.hex]['name'] if o.uuid.hex in groups else None for o in (first, second, other)]
+
+        def suffixed(organisation):
+            return f'Same ({organisation.uuid.hex[:8]})'
+
+        def sync():
+            changes = sync_groups(self.admin)
+            self.assertFalse([change for change in changes if change.startswith('WARNING')])
+            self.assertEqual(sync_groups(self.admin), [])
+
+        first, other = create(regions[0]), create(regions[1])
+        second = Organisation(uuid=uuid4())
+        sync()
+        self.assertEqual(names(), ['Same', None, 'Same'])  # different parents
+        ids = {uuid: group['id'] for uuid, group in Lookup(self.admin).groups.items()}
+
+        second = create(regions[0])
+        sync()
+        self.assertEqual(names(), [suffixed(first), suffixed(second), 'Same'])
+
+        # each of the two moves to the other region, where the name exists as well
+        for organisation, expected in ((first, [suffixed(first), 'Same', suffixed(other)]),
+                                       (second, [suffixed(first), suffixed(second), suffixed(other)])):
+            Organisation.objects.filter(pk=organisation.pk).update(admin_region=regions[1])
+            sync()
+            self.assertEqual(names(), expected)
+        Organisation.objects.filter(pk=first.pk).update(admin_region=regions[0])
+        sync()
+        self.assertEqual(names(), ['Same', suffixed(second), suffixed(other)])
+
+        # the remaining one gets the plain name again, although the old group is removed after that
+        Organisation.objects.filter(pk=second.pk).update(is_active=False)
+        sync()
+        self.assertEqual(names(), ['Same', None, 'Same'])
+        groups = Lookup(self.admin).groups
+        self.assertEqual([groups[o.uuid.hex]['id'] for o in (first, other)], [ids[o.uuid.hex] for o in (first, other)])
+
+        # deleted and created again
+        first.delete()
+        first = create(regions[0])
+        sync()
+        self.assertEqual(names(), ['Same', None, 'Same'])
+
     @override_settings(SSO_KEYCLOAK_SYNC=True)
     def test_changes_are_synced_after_the_request(self):
         on_save.connect()
@@ -966,6 +1021,13 @@ class KeycloakTests(TestCase):
             'client updated', 'post logout redirect uris with # left out, Keycloak does not support them'])
         self.assertEqual(sync_client(self.admin, client), [])
         self.assertEqual(self.admin.get(path)['attributes']['post.logout.redirect.uris'], 'http://localhost/')
+
+        client.post_logout_redirect_uris = ''
+        client.redirect_uris = 'com.example.app:// com.example.app:/ com.example.app://callback'
+        self.assertEqual(sync_client(self.admin, client), [
+            'client updated', 'com.example.app:// left out, Keycloak does not support an address that is only a scheme'])
+        self.assertEqual(sync_client(self.admin, client), [])
+        self.assertEqual(set(self.admin.get(path)['redirectUris']), {'com.example.app:/', 'com.example.app://callback'})
 
         client.post_logout_redirect_uris = 'https://*'
         with self.assertRaises(ValueError):

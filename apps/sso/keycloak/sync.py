@@ -7,7 +7,7 @@ don't carry the marker of the SSO are never changed. The functions return the li
 WARNING needs a look by somebody.
 """
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import cached_property
 from urllib.parse import quote
 
@@ -168,12 +168,18 @@ def get_keycloak_client_id(client):
     return str(client.uuid) if client.client_id_format == CLIENT_ID_FORMAT_DASHED else client.uuid.hex
 
 
+def _is_only_scheme(uri):
+    """e.g. "com.example.app://", Keycloak rejects the whole client because of it. "com.example.app:/" is supported."""
+    return uri.endswith('://')
+
+
 def client_representation(client):
     is_confidential = client.type in ('web', 'service')
     redirect_uris = sorted(set(client.redirect_uris.split()))  # Keycloak drops duplicates
     if any('*' in uri for uri in redirect_uris):
         # The SSO compares the whole address, for Keycloak it is a wildcard.
         raise ValueError('a redirect uri with * is not supported')
+    redirect_uris = [uri for uri in redirect_uris if not _is_only_scheme(uri)]
     post_logout_redirect_uris = client.post_logout_redirect_uris.split()
     if any('*' in uri for uri in post_logout_redirect_uris):
         raise ValueError('a post logout redirect uri with * is not supported')
@@ -193,7 +199,8 @@ def client_representation(client):
         'redirectUris': redirect_uris,
         'attributes': {
             CLIENT_MARKER: client.uuid.hex,
-            'post.logout.redirect.uris': '##'.join(uri for uri in post_logout_redirect_uris if '#' not in uri),
+            'post.logout.redirect.uris': '##'.join(uri for uri in post_logout_redirect_uris
+                                                   if '#' not in uri and not _is_only_scheme(uri)),
             'pkce.code.challenge.method': 'S256' if client.force_using_pkce else '',
             'oauth2.device.authorization.grant.enabled': str(client.device_authorization_grant).lower(),
         },
@@ -235,6 +242,9 @@ def sync_client(admin, client):
     # Keycloak, so a note is enough, and only when something was written.
     if changes and '#' in client.post_logout_redirect_uris:
         changes.append('post logout redirect uris with # left out, Keycloak does not support them')
+    only_scheme = {uri for uri in (client.redirect_uris + ' ' + client.post_logout_redirect_uris).split() if _is_only_scheme(uri)}
+    if changes and only_scheme:
+        changes.append(f"{', '.join(sorted(only_scheme))} left out, Keycloak does not support an address that is only a scheme")
 
     path = f"/clients/{current['id']}"
     changes += _sync_mapper(admin, path, current, client.application)
@@ -383,13 +393,23 @@ def _get_wanted_groups():
         else:
             parent = country_uuid(organisation.organisation_country_id)
         wanted.append((organisation.uuid.hex, organisation.name, parent))
-    return wanted
+
+    # Keycloak does not allow two groups with the same name below the same parent, the SSO does. All of them get the suffix,
+    # not only the later ones, so that nobody takes the one without a suffix for the only one.
+    siblings = Counter((parent, name) for _, name, parent in wanted)
+    return [(uuid, _unique_name(name, uuid) if siblings[parent, name] > 1 else name, parent) for uuid, name, parent in wanted]
+
+
+def _unique_name(name, uuid):
+    return f'{name} ({uuid[:8]})'
 
 
 def sync_groups(admin, max_removed=MAX_REMOVED):
     changes = []
     root_id, groups = load_groups(admin)
     wanted = _get_wanted_groups()
+    removed = groups.keys() - {uuid for uuid, _, _ in wanted}
+    _release_names(admin, groups, removed, {name for _, name, _ in wanted})
     for uuid, name, parent_uuid in wanted:
         if parent_uuid and parent_uuid not in groups:
             changes.append(f'WARNING group {name} was not created, its parent is missing')
@@ -399,10 +419,9 @@ def sync_groups(admin, max_removed=MAX_REMOVED):
             changes += _sync_group(admin, groups, uuid, name, parent)
         except KeycloakNotReachable:
             raise
-        except KeycloakError as e:  # e.g. two centers with the same name in one country
+        except KeycloakError as e:  # e.g. a name that another group still has
             changes.append(f'WARNING group {name}: {e}')
 
-    removed = groups.keys() - {uuid for uuid, _, _ in wanted}
     if removed and any(change.startswith('WARNING') for change in changes):
         # A center that could not be moved would be removed together with its old parent.
         return changes + ['WARNING no groups were removed because of the problems above']
@@ -419,6 +438,19 @@ def sync_groups(admin, max_removed=MAX_REMOVED):
     return changes
 
 
+def _release_names(admin, groups, removed, wanted_names):
+    """
+    Old groups are removed last, because groups below them may have to be moved first. Until then they must not block their
+    name, e.g. for a center that was deleted and created again.
+    """
+    for uuid in removed:
+        group = groups[uuid]
+        if group['name'] in wanted_names:
+            name = _unique_name(group['name'], uuid)
+            admin.realm('PUT', f"/groups/{group['id']}", json={'name': name, 'attributes': {GROUP_MARKER: [uuid]}})
+            group['name'] = name
+
+
 def _sync_group(admin, groups, uuid, name, parent):
     changes = []
     group = groups.get(uuid)
@@ -427,16 +459,26 @@ def _sync_group(admin, groups, uuid, name, parent):
         pk = _created_id(admin.realm('POST', f'/groups/{parent}/children', json=representation))
         groups[uuid] = {'id': pk, 'name': name, 'parent': parent}
         return [f'group {name} created']
+    if group['name'] != name and group['parent'] != parent:
+        # The new name may be taken below the old parent and the old name below the new parent.
+        temporary_name = _unique_name(name, uuid)
+        admin.realm('PUT', f"/groups/{group['id']}", json={**representation, 'name': temporary_name})
+        _move_group(admin, group, temporary_name, parent)
+        changes.append(f'group {name} moved')
     if group['name'] != name:
         admin.realm('PUT', f"/groups/{group['id']}", json=representation)
         changes.append(f"group {group['name']} renamed to {name}")
         group['name'] = name
     if group['parent'] != parent:
-        # an existing id moves the group with its members
-        admin.realm('POST', f'/groups/{parent}/children', json={'id': group['id'], 'name': name})
+        _move_group(admin, group, name, parent)
         changes.append(f'group {name} moved')
-        group['parent'] = parent
     return changes
+
+
+def _move_group(admin, group, name, parent):
+    # an existing id moves the group with its members
+    admin.realm('POST', f'/groups/{parent}/children', json={'id': group['id'], 'name': name})
+    group['parent'] = parent
 
 
 # Users
