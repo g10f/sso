@@ -4,7 +4,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import REDIRECT_FIELD_NAME, logout as auth_logout
+from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth import get_user_model, BACKEND_SESSION_KEY
 from django.contrib.sites.shortcuts import get_current_site
 from django.core import signing
@@ -20,7 +20,7 @@ from django.utils.translation import gettext_lazy as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.generic.edit import FormView
-from sso.auth import KEYCLOAK_SID_KEY, is_otp_login, auth_login
+from sso.auth import auth_login, auth_logout, is_otp_login
 from sso.auth.forms import EmailAuthenticationForm, AuthenticationTokenForm
 from sso.auth.models import Device
 from sso.auth.utils import get_safe_login_redirect_url, get_request_param, get_device_classes_for_user
@@ -276,11 +276,7 @@ def logout(request, next_page=None, template_name='sso_auth/logged_out.html', re
     """
     # save the user
     user = request.user
-    keycloak_session_id = request.session.get(KEYCLOAK_SID_KEY)
     auth_logout(request)
-    if keycloak_session_id and settings.SSO_KEYCLOAK_LOGIN:
-        from sso.keycloak.views import end_keycloak_session
-        end_keycloak_session(keycloak_session_id)
     # 1. check if we have a post_logout_redirect_uri which is registered
     redirect_to = settings.LOGIN_REDIRECT_URL
     redirect_uri = get_request_param(request, OIDC_LOGOUT_REDIRECT_FIELD_NAME)

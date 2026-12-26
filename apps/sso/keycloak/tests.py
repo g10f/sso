@@ -1019,6 +1019,21 @@ class KeycloakTests(TestCase):
         self.assertEqual(self.admin.get(f'/users/{self.user.uuid}/sessions'), [])
         self.assertEqual(self.open_login().status_code, 200)
 
+    @override_settings(SSO_ADMIN_MAX_AGE=1000)
+    def test_logout_in_the_admin(self):
+        get_user_model().objects.filter(pk=self.user.pk).update(is_staff=True)
+        self.sync(self.user)
+        for is_recent in (True, False):  # the logout also works if the login is too old for the admin
+            with self.subTest(is_recent=is_recent):
+                self.back_to_sso(self.submit_password(self.open_login(), self.user))
+                self.assertEqual(len(self.admin.get(f'/users/{self.user.uuid}/sessions')), 1)
+                self.assertEqual(self.client.get(reverse('admin:logout')).status_code, 405)
+                self.assertLoggedIn(self.user)
+                with patch('sso.admin.is_recent_auth_time', return_value=is_recent):
+                    self.assertEqual(self.client.post(reverse('admin:logout')).status_code, 200)
+                self.assertEqual(self.admin.get(f'/users/{self.user.uuid}/sessions'), [])
+                self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+
     def test_logout_at_keycloak(self):
         self.sync(self.user)
         self.back_to_sso(self.submit_password(self.open_login(), self.user))

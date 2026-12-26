@@ -19,7 +19,7 @@ from sso.accounts import models
 from sso.accounts.admin import ApplicationAdmin, ApplicationAdminAdmin, ApplicationRoleAdmin, GroupAdmin, RoleAdmin, \
     OneTimeMessageAdmin, OrganisationChangeAdmin, RoleProfileAdmin, RoleProfileAdminAdmin, UserAdmin, UserEmailAdmin, \
     UserNoteAdmin
-from sso.auth import admin as sso_auth_admin
+from sso.auth import admin as sso_auth_admin, auth_logout
 from sso.auth import models as sso_auth_models
 from sso.auth.utils import is_recent_auth_time
 from sso.components.admin import ComponentAdmin
@@ -47,6 +47,9 @@ class SSOAdminSite(admin.AdminSite):
         def inner(request, *args, **kwargs):
             if not self.has_permission(request):
                 if request.path == reverse('admin:logout', current_app=self.name):
+                    if request.user.is_authenticated:
+                        # e.g. the login is too old for the admin: the logout must work nevertheless
+                        return view(request, *args, **kwargs)
                     index_path = reverse('admin:index', current_app=self.name)
                     return HttpResponseRedirect(index_path)
                 # Inner import to prevent django.contrib.admin (app) from
@@ -69,6 +72,11 @@ class SSOAdminSite(admin.AdminSite):
     @method_decorator(never_cache)
     def login(self, request, extra_context=None):
         return HttpResponseRedirect(reverse('auth:login'))
+
+    def logout(self, request, extra_context=None):
+        if request.method == 'POST':  # Django does not accept anything else for a logout
+            auth_logout(request)
+        return super().logout(request, extra_context)
 
     def has_permission(self, request):
         """

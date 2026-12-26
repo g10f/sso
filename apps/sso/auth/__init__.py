@@ -118,6 +118,16 @@ def get_default_device_cls(user):
     return default
 
 
+def auth_logout(request):
+    """Ends the session of the SSO and the one at Keycloak, otherwise the next login would not ask for the password."""
+    from django.contrib.auth import logout
+    keycloak_session_id = request.session.get(KEYCLOAK_SID_KEY)
+    logout(request)
+    if keycloak_session_id and settings.SSO_KEYCLOAK_LOGIN:
+        from sso.keycloak.views import end_keycloak_session
+        end_keycloak_session(keycloak_session_id)
+
+
 def verify_session_auth_hash(data, user, client=None):
     session_hash = data.get(HASH_SESSION_KEY)
     if session_hash:
