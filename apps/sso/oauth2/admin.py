@@ -8,12 +8,13 @@ from django.contrib import admin
 from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
+from sso.keycloak.naming import ClientIdFormMixin
 from sso.oauth2.models import CONFIDENTIAL_CLIENTS, CLIENT_RESPONSE_TYPES, CLIENT_TYPES, get_clients_by_response_type
 
 logger = logging.getLogger(__name__)
 
 
-class ClientAdminForm(forms.ModelForm):
+class ClientAdminForm(ClientIdFormMixin, forms.ModelForm):
     def clean(self):
         cleaned_data = super().clean()
         client_type = cleaned_data.get("type")
@@ -34,13 +35,6 @@ class ClientAdminForm(forms.ModelForm):
             # Only do something if both fields are valid so far.
             if client_type not in CONFIDENTIAL_CLIENTS and client_secret:
                 self.add_error('client_secret', "Client secret must be empty for non-confidential client types")
-        keycloak_client_id = cleaned_data.get('keycloak_client_id')
-        # only a new value: an application with this name must not prevent changes of the client
-        if keycloak_client_id and 'keycloak_client_id' in self.changed_data:
-            from sso.keycloak.naming import is_reserved
-            if is_reserved(keycloak_client_id):
-                self.add_error('keycloak_client_id', 'This client ID is used by Keycloak or for the roles of an application.')
-
         if client_type == 'service':
             if user is None:
                 self.add_error('user', "User is required for service clients")

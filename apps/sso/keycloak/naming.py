@@ -7,8 +7,10 @@ import re
 from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.utils.text import slugify
+from django.utils.translation import gettext_lazy as _
 from sso.accounts.models import Application
 from sso.oauth2.models import Client
 
@@ -31,6 +33,18 @@ def _application_slugs(exclude=None):
 def is_reserved(client_id):
     """True if it belongs to Keycloak, to the SSO itself or to the roles of an application."""
     return client_id in BUILT_IN_CLIENT_IDS | {settings.SSO_KEYCLOAK_CLIENT_ID} | _application_slugs()
+
+
+class ClientIdFormMixin:
+    """For the forms of a client in which an administrator can enter the id."""
+
+    def clean_keycloak_client_id(self):
+        client_id = self.cleaned_data['keycloak_client_id']
+        # only a new value: an application with this name must not prevent other changes of the client
+        if client_id and 'keycloak_client_id' in self.changed_data:
+            if is_reserved(client_id) or Client.objects.filter(keycloak_client_id=client_id).exclude(pk=self.instance.pk).exists():
+                raise ValidationError(_('This client ID is already used by another client, by Keycloak or for the roles of an application.'))
+        return client_id
 
 
 def role_container_id(application):

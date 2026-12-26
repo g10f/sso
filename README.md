@@ -271,8 +271,21 @@ The reset needs an own flow that demands a login afterwards, because Keycloak's 
 
 In Keycloak an application is one client that only carries its roles, named after the title of the application (`shop`). Its
 clients for the login are separate and get readable client IDs as well, for example `shop-web`. The first sync proposes this ID
-("Keycloak client ID" of the client), it can be changed in the admin until the application moves to Keycloak. At the SSO the
-application keeps its UUID.
+("Keycloak client ID" of the client). An administrator of all applications can enter or change it until the application moves to
+Keycloak. At the SSO the application keeps its UUID.
+
+How the clients of an application are connected in Keycloak:
+
+| Client in Keycloak | Internal ID | Attribute | Connection |
+| --- | --- | --- | --- |
+| `shop` (roles) | UUID of the application in the SSO | `sso.application`: the same UUID as hex | has the roles of the application |
+| `shop-web` (login) | UUID of the client in the SSO | `sso.client`: the same UUID as hex | the mapper `roles` (client scope `shop-web-dedicated`) refers to `shop`, and the roles of `shop` are in the scope of the client |
+
+So the application of a login client is found through its mapper `roles`: `usermodel.clientRoleMapping.clientId` is the client ID of
+the client with the roles, and its attribute `sso.application` is the application in the SSO. Clients without an application have no
+such mapper. The assignment is made in the SSO ("application" of the client); the sync updates the mapper when it changes or when
+the application gets a new title. It recognizes its clients by the two attributes and leaves all others alone. The attributes are
+available through the admin API of Keycloak (`GET /admin/realms/<realm>/clients/<internal ID>`).
 
 1. Enable `SSO_KEYCLOAK_SYNC` and run `keycloak_sync` regularly. Passwords and TOTP devices are kept up to date in Keycloak
    as long as the login is at the SSO. Passkeys and security keys can't be transferred, these users have to set up a new

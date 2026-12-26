@@ -3387,6 +3387,9 @@ msgstr "Ein Administrator hat die 2-Faktor Authentifizierung für Dein Konto %(u
 msgid "If you did not ask for this, please change your password immediately and contact your administrator."
 msgstr "Falls Du das nicht veranlasst hast, ändere bitte sofort Dein Passwort und wende Dich an Deinen Administrator."
 
+msgid "This client ID is already used by another client, by Keycloak or for the roles of an application."
+msgstr "Diese Client-ID wird schon von einem anderen Client, von Keycloak oder für die Rollen einer Anwendung verwendet."
+
 msgid "Keycloak client ID"
 msgstr "Keycloak Client-ID"
 

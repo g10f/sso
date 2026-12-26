@@ -8,6 +8,7 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
 from sso.forms import bootstrap, BaseForm, BaseTabularInlineForm
+from sso.keycloak.naming import ClientIdFormMixin
 from ..models import ApplicationRole, Application, ApplicationAdmin, Role
 from ...oauth2.models import Client, ALLOWED_CLIENT_TYPES, ALLOWED_SCOPES
 
@@ -105,7 +106,7 @@ class ApplicationAdminForm(BaseTabularInlineForm):
         return instance
 
 
-class ClientForm(BaseForm):
+class ClientForm(ClientIdFormMixin, BaseForm):
     can_access_all_users = forms.BooleanField(label=_('Can access all users'), required=False, widget=bootstrap.CheckboxInput())
     type = forms.ChoiceField(label=_('Type'), help_text=mark_safe(_(
         "Confidential client (can store a secret), Public client for <a href='https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowSteps'>authorisation code flow</a> "
@@ -117,16 +118,12 @@ class ClientForm(BaseForm):
     # not part of Meta.fields, so a posted value is never saved: otherwise an application admin could choose or
     # change a client ID.
     uuid = forms.UUIDField(label=_('Client ID'), required=False, disabled=True, widget=bootstrap.TextInput(attrs={'readonly': True}))
-    # Only shown, for the same reason. It is changed in the admin.
-    keycloak_client_id = forms.CharField(label=_('Keycloak client ID'), required=False, disabled=True,
-                                         widget=bootstrap.TextInput(attrs={'readonly': True}),
-                                         help_text=_('Client ID of the application when it logs in at Keycloak.'))
     scopes = forms.MultipleChoiceField(label=_('Scopes'), required=False, initial=['openid'], choices=ALLOWED_SCOPES, widget=bootstrap.Select2Multiple())
 
     class Meta:
         model = Client
         fields = ('client_secret', 'name', 'type', 'redirect_uris', 'post_logout_redirect_uris', 'notes', 'is_active', 'scopes', 'roles_type',
-                  'device_authorization_grant')
+                  'device_authorization_grant', 'keycloak_client_id')
         widgets = {
             'name': bootstrap.TextInput(attrs={'size': 50}),
             'client_secret': bootstrap.TextInput(attrs={'readonly': True}),
@@ -136,6 +133,7 @@ class ClientForm(BaseForm):
             'is_active': bootstrap.CheckboxInput(),
             'roles_type': bootstrap.Select(),
             'device_authorization_grant': bootstrap.CheckboxInput(),
+            'keycloak_client_id': bootstrap.TextInput(),
         }
 
     def __init__(self, *args, **kwargs):
@@ -157,12 +155,26 @@ class ClientForm(BaseForm):
             del self.fields['uuid']
         else:
             self.initial['uuid'] = self.instance.uuid
-            self.initial['keycloak_client_id'] = self.instance.keycloak_client_id
-        if not self.instance.keycloak_client_id:
-            del self.fields['keycloak_client_id']
         if not settings.SSO_DEVICE_AUTHORIZATION_GRANT:
             # feature flag for the device authorization grant
             del self.fields['device_authorization_grant']
+        self._init_keycloak_client_id()
+
+    def _init_keycloak_client_id(self):
+        """
+        Only administrators of all applications can enter it. The admin of a single application could choose an id that looks
+        like another application, so they only see it: a posted value of a disabled field is ignored.
+        """
+        if not settings.SSO_KEYCLOAK_URL:
+            del self.fields['keycloak_client_id']
+        elif not self.user.is_global_app_admin:
+            if self.instance.keycloak_client_id:
+                field = self.fields['keycloak_client_id']
+                field.disabled = True
+                field.widget.attrs['readonly'] = True
+                field.help_text = _('Client ID of the application when it logs in at Keycloak.')
+            else:
+                del self.fields['keycloak_client_id']
 
     def clean_scopes(self):
         scopes = self.cleaned_data['scopes']

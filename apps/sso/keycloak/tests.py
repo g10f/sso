@@ -443,17 +443,62 @@ class NamingTests(TestCase):
         application = Application.objects.create(title='Shop!')
         self.assertEqual(self.create_client('x', application).keycloak_client_id, f'shop-{application.uuid.hex[:8]}-web')
 
-    def test_application_admins_can_only_see_it(self):
+    def get_form(self, is_global_app_admin, client=None, application=None, **data):
+        if data:
+            data = {'name': 'x', 'type': 'web', 'client_secret': 'x', 'redirect_uris': 'http://localhost/cb', 'is_active': 'on', **data}
+        return ClientForm(data or None, instance=client, application=application, user=Mock(is_global_app_admin=is_global_app_admin), initial={})
+
+    @override_settings(SSO_KEYCLOAK_URL='https://idp.example.com')
+    def test_admins_of_one_application_can_only_see_it(self):
         application = Application.objects.create(title='Shop')
+        self.assertNotIn('keycloak_client_id', self.get_form(False, application=application).fields)
         client = self.create_client('x', application, redirect_uris='http://localhost/cb')
-        data = {'name': 'x', 'type': 'web', 'client_secret': 'x', 'redirect_uris': 'http://localhost/cb', 'keycloak_client_id': 'other'}
-        form = ClientForm(data, instance=client, user=None, initial={})
+        form = self.get_form(False, client, keycloak_client_id='other')
         self.assertTrue(form.is_valid(), form.errors)
         form.save()
         client.refresh_from_db()
         self.assertEqual(client.keycloak_client_id, 'shop-web')
-        self.assertIn('shop-web', str(ClientForm(instance=client, user=None, initial={})['keycloak_client_id']))
-        self.assertNotIn('keycloak_client_id', ClientForm(application=application, user=None).fields)
+        self.assertIn('shop-web', str(self.get_form(False, client)['keycloak_client_id']))
+
+    @override_settings(SSO_KEYCLOAK_URL='https://idp.example.com')
+    def test_admins_of_all_applications_can_enter_it(self):
+        application = Application.objects.create(title='Shop')
+        for value, is_valid in (('', True), ('shop-mail', True), ('shop-mail', False), ('shop', False), ('account', False), ('Shop Mail', False)):
+            form = self.get_form(True, application=application, keycloak_client_id=value)
+            self.assertEqual(form.is_valid(), is_valid, (value, form.errors))
+            if is_valid:
+                form.save()
+            else:
+                self.assertEqual(list(form.errors), ['keycloak_client_id'])
+        client = Client.objects.get(keycloak_client_id='shop-mail')
+        for value in ('shop-mail', 'shop-new'):  # unchanged and changed
+            form = self.get_form(True, client, keycloak_client_id=value)
+            self.assertTrue(form.is_valid(), form.errors)
+            form.save()
+            client.refresh_from_db()
+            self.assertEqual(client.keycloak_client_id, value)
+
+    def test_forms_without_keycloak(self):
+        client = self.create_client('x', Application.objects.create(title='Shop'), redirect_uris='http://localhost/cb')
+        with self.settings(SSO_KEYCLOAK_URL=''):
+            form = self.get_form(True, client, name='new')
+            self.assertNotIn('keycloak_client_id', form.fields)
+            form.save()
+        client.refresh_from_db()
+        self.assertEqual((client.name, client.keycloak_client_id), ('new', 'shop-web'))
+
+    @override_settings(SSO_KEYCLOAK_URL='https://idp.example.com', SSO_KEYCLOAK_LOGIN=False)
+    def test_pages(self):
+        get_user_model().objects.create_superuser('admin', 'admin')
+        browser = SSOClient()
+        self.assertTrue(browser.login(username='admin', password='admin'))
+        application = Application.objects.create(title='Shop')
+        url = reverse('accounts:client_add', args=[application.uuid.hex])
+        self.assertContains(browser.get(url), 'name="keycloak_client_id"')
+        browser.post(url, {'name': 'x', 'type': 'web', 'client_secret': 'x', 'redirect_uris': 'http://localhost/cb', 'keycloak_client_id': 'shop-mail'})
+        client = application.client_set.get()
+        self.assertEqual(client.keycloak_client_id, 'shop-mail')
+        self.assertContains(browser.get(reverse('accounts:client_update', args=[client.uuid.hex])), 'value="shop-mail"')
 
 
 class OnSaveTests(TestCase):
