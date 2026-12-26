@@ -1,7 +1,7 @@
 import logging
 import time
 
-from jwt import InvalidTokenError
+from jwt import InvalidTokenError, PyJWTError
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -17,6 +17,7 @@ from django.utils.functional import SimpleLazyObject, empty
 from django.utils.http import http_date
 from sso import auth as sso_auth
 from sso.auth import verify_session_auth_hash
+from sso.keycloak import tokens as keycloak_tokens
 from .crypt import loads_jwt
 from .models import Client
 from .views import get_oidc_session_state
@@ -65,6 +66,14 @@ def get_auth_data_from_token(access_token):
     return user, client, scopes
 
 
+def get_auth_data_from_keycloak_token(access_token):
+    try:
+        return keycloak_tokens.get_auth_data(access_token)
+    except (ObjectDoesNotExist, PyJWTError, ValueError) as e:  # PyJWTError: also if the keys can't be fetched
+        logger.warning('Token of Keycloak rejected: %s', e)
+        return AnonymousUser(), None, set()
+
+
 def get_auth_data_from_cookie(request, with_client_and_scopes=False):
     client = None
     scopes = set()
@@ -93,7 +102,10 @@ def get_auth_data(request):
     if not hasattr(request, '_cached_auth_data'):
         if request.path[:5] == '/api/':
             access_token = get_access_token(request)
-            if access_token:
+            if access_token and keycloak_tokens.is_keycloak_token(access_token):
+                # only here: other endpoints that take a token, like userinfo, are for the tokens of the SSO
+                auth_data = get_auth_data_from_keycloak_token(access_token)
+            elif access_token:
                 auth_data = get_auth_data_from_token(access_token)
             else:
                 auth_data = get_auth_data_from_cookie(request, with_client_and_scopes=True)

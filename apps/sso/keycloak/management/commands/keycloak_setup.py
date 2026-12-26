@@ -3,7 +3,7 @@ import os
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.urls import reverse
-from sso.keycloak.client import ADMIN_SCOPE, KeycloakAdmin, KeycloakError, _send
+from sso.keycloak.client import ADMIN_SCOPE, API_SCOPES, KeycloakAdmin, KeycloakError, _send
 from sso.keycloak.sync import SECOND_FACTOR_ROLE
 from sso.utils.url import get_base_url
 
@@ -13,8 +13,8 @@ SESSION_MAX_AGE = '36000'  # seconds, the default of Keycloak
 
 
 class Command(BaseCommand):
-    help = 'Creates a new realm for tests: login flow with a second factor, user profile and the client of ' \
-           'the SSO. Needs KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD in the environment. Never changes an existing realm.'
+    help = 'Creates a new realm for tests: login flow with a second factor, user profile, the client of ' \
+           'the SSO and the scopes for its API. Needs KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD in the environment. Never changes an existing realm.'
 
     def handle(self, *args, **options):
         if not settings.SSO_KEYCLOAK_URL or not settings.SSO_KEYCLOAK_CLIENT_SECRET:
@@ -35,6 +35,7 @@ class Command(BaseCommand):
             self.create_browser_flow()
             self.create_reset_flow()
             self.create_sso_client()
+            self.create_api_scopes()
         except KeycloakError as e:
             raise CommandError(str(e))
         self.stdout.write(self.style.SUCCESS(f'Realm {settings.SSO_KEYCLOAK_REALM} created.'))
@@ -155,3 +156,14 @@ class Command(BaseCommand):
         self.admin.realm('POST', f"/clients/{client['id']}/scope-mappings/clients/{management['id']}", json=roles)
         admin_scope = next(scope for scope in self.admin.get('/client-scopes') if scope['name'] == ADMIN_SCOPE)
         self.admin.realm('PUT', f"/clients/{client['id']}/optional-client-scopes/{admin_scope['id']}")
+
+    def create_api_scopes(self):
+        """A client that asks for one of these scopes gets a token for the API of the SSO."""
+        for name in sorted(API_SCOPES):
+            self.admin.realm('POST', '/client-scopes', json={
+                'name': name, 'protocol': 'openid-connect',
+                'attributes': {'include.in.token.scope': 'true', 'display.on.consent.screen': 'false'},
+                'protocolMappers': [{
+                    'name': 'audience of the SSO API', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper',
+                    'config': {'included.client.audience': settings.SSO_KEYCLOAK_CLIENT_ID, 'access.token.claim': 'true',
+                               'id.token.claim': 'false'}}]})

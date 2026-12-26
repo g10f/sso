@@ -1,4 +1,5 @@
 """HTTP access to Keycloak: the admin API (as the service account of the SSO client) and the OIDC endpoints."""
+import logging
 import time
 from functools import lru_cache
 
@@ -7,10 +8,14 @@ import requests
 
 from django.conf import settings
 
+logger = logging.getLogger(__name__)
+
 TIMEOUT = (3, 10)  # seconds to connect and to wait for an answer
 # Keycloak only accepts tokens with this scope at the admin API. It is an optional scope of the client, so that the
 # tokens of the logins don't have it.
 ADMIN_SCOPE = 'kc-admin-api'
+# Scopes for the API of the SSO. In the realm each of them has a mapper that adds the SSO to the audience of the token.
+API_SCOPES = {'role', 'picture', 'users'}
 
 
 class KeycloakError(Exception):
@@ -47,10 +52,37 @@ def token_request(**data):
     return _send('POST', endpoint('token'), data=data).json()
 
 
+class _JWKClient(jwt.PyJWKClient):
+    """
+    Keeps the keys and fetches them again for an unknown kid. Anybody can send a token to the API that needs the keys, so when
+    Keycloak does not answer, only one request in RETRY_AFTER seconds may wait for it. Otherwise all workers would be blocked.
+    """
+    TIMEOUT = 3
+    RETRY_AFTER = 30
+
+    def __init__(self, url):
+        super().__init__(url, timeout=self.TIMEOUT)
+        self._last_keys = None
+        self._failed_at = None
+
+    def fetch_data(self):
+        if self._failed_at is None or time.monotonic() - self._failed_at > self.RETRY_AFTER:
+            try:
+                self._last_keys = super().fetch_data()
+                self._failed_at = None
+                return self._last_keys
+            # OSError: a broken connection, PyJWT does not convert it. ValueError: the answer is no JSON
+            except (jwt.PyJWTError, OSError, ValueError) as e:
+                self._failed_at = time.monotonic()
+                logger.warning('The keys of Keycloak could not be fetched: %s', e)
+        if self._last_keys is None:
+            raise jwt.PyJWKClientConnectionError('the keys of Keycloak are not available')
+        return self._last_keys
+
+
 @lru_cache()
 def _jwks_client(url):
-    # keeps the keys and fetches them again for an unknown kid
-    return jwt.PyJWKClient(url, timeout=TIMEOUT[1])
+    return _JWKClient(url)
 
 
 def decode_id_token(id_token):
@@ -58,6 +90,20 @@ def decode_id_token(id_token):
     key = _jwks_client(endpoint('certs')).get_signing_key_from_jwt(id_token).key
     return jwt.decode(id_token, key, algorithms=['RS256'], audience=settings.SSO_KEYCLOAK_CLIENT_ID,
                       issuer=realm_url(), leeway=10, options={'require': ['exp', 'iat', 'sub', 'nonce', 'auth_time']})
+
+
+def decode_access_token(access_token):
+    """
+    Access token of any client for the API of the SSO. The audience is the SSO only if the client has asked for one of the
+    API_SCOPES. Raises jwt.PyJWTError if the token is invalid or the keys can't be fetched.
+    """
+    key = _jwks_client(endpoint('certs')).get_signing_key_from_jwt(access_token).key
+    claims = jwt.decode(access_token, key, algorithms=['RS256'], audience=settings.SSO_KEYCLOAK_CLIENT_ID,
+                        issuer=realm_url(), leeway=10, options={'require': ['exp', 'iat', 'sub', 'azp', 'scope', 'typ']})
+    # ID tokens are signed with the same key, but they are not meant for an API
+    if claims['typ'] != 'Bearer':
+        raise jwt.InvalidTokenError('not an access token')
+    return claims
 
 
 class KeycloakAdmin:

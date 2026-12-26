@@ -16,7 +16,7 @@ import re
 import tempfile
 import time
 from base64 import b32encode
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest import skipUnless
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -25,6 +25,8 @@ from uuid import uuid4
 import jwt
 import pyotp
 import requests
+from cryptography.hazmat.primitives.asymmetric import rsa
+from PIL import Image
 from pyquery import PyQuery
 
 from django.apps import apps
@@ -32,7 +34,7 @@ from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import Argon2PasswordHasher, make_password
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import AnonymousUser, Permission
 from django.core import mail
 from django.core.management import CommandError, call_command
 from django.forms import modelform_factory
@@ -54,7 +56,7 @@ from sso.auth.models import Profile, TOTPDevice
 from sso.auth.utils import random_hex
 from sso.keycloak import credentials, naming, on_save, sync
 from sso.keycloak.account import security_page
-from sso.keycloak.client import KeycloakAdmin, KeycloakError, _send, endpoint, realm_url
+from sso.keycloak.client import KeycloakAdmin, KeycloakError, _JWKClient, _send, endpoint, realm_url
 from sso.keycloak.management.commands.keycloak_setup import Command as SetupCommand
 from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_user
 from sso.oauth2.keys import clear_cache
@@ -499,6 +501,119 @@ class NamingTests(TestCase):
         client = application.client_set.get()
         self.assertEqual(client.keycloak_client_id, 'shop-mail')
         self.assertContains(browser.get(reverse('accounts:client_update', args=[client.uuid.hex])), 'value="shop-mail"')
+
+
+@override_settings(SSO_KEYCLOAK_URL='https://idp.example.com', SSO_KEYCLOAK_REALM='test')
+class ApiTokenTests(TestCase):
+    """Access tokens of Keycloak at the API of the SSO, without Keycloak: signed with an own key"""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user('user')
+        self.sso_client = Client.objects.create(name='x', type='web', scopes='openid profile picture', keycloak_client_id='shop-web')
+        jwks_client = Mock()
+        jwks_client.return_value.get_signing_key_from_jwt.return_value.key = self.key.public_key()
+        self.enterContext(patch('sso.keycloak.client._jwks_client', jwks_client))
+
+    def get(self, key=None, remove=(), **claims):
+        now = int(time.time())
+        claims = {'iss': realm_url(), 'aud': ['sso', 'account'], 'typ': 'Bearer', 'azp': 'shop-web', 'sub': str(self.user.uuid),
+                  'scope': 'openid picture', 'iat': now, 'exp': now + 60, **claims}
+        for name in remove:
+            del claims[name]
+        token = jwt.encode(claims, key or self.key, algorithm='RS256', headers={'kid': 'x'})
+        return self.client.get(reverse('api:v2_picture_me'), headers={'Authorization': f'Bearer {token}'})
+
+    def assertRejected(self, response):
+        self.assertIsInstance(response.wsgi_request.user._wrapped, AnonymousUser)
+        self.assertEqual(set(response.wsgi_request.scopes), set())
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_accepted(self):
+        response = self.get(scope='openid picture users')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.wsgi_request.user, self.user)
+        self.assertEqual(response.wsgi_request.client, self.sso_client)
+        # users is not allowed for the client in the SSO
+        self.assertEqual(set(response.wsgi_request.scopes), {'openid', 'picture'})
+
+    def test_rejected_tokens(self):
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        for name in ('not synced 1', 'not synced 2'):
+            Client.objects.create(name=name, type='web')
+        for kwargs in ({'key': other_key}, {'aud': 'shop-web'}, {'remove': ['aud']}, {'typ': 'ID'}, {'typ': 'Refresh'},
+                       {'remove': ['typ']}, {'exp': 1}, {'remove': ['exp']}, {'iss': 'https://idp.example.com/realms/other'},
+                       {'azp': 'unknown'}, {'azp': ''}, {'azp': None}, {'remove': ['azp']}, {'sub': 'x'}, {'sub': str(uuid4())}, {'remove': ['scope']}):
+            with self.subTest(kwargs):
+                self.assertRejected(self.get(**kwargs))
+
+    def test_without_keycloak(self):
+        with self.settings(SSO_KEYCLOAK_URL=''):
+            self.assertRejected(self.get(iss='/realms/test'))
+
+    def test_keys_can_not_be_fetched(self):
+        with patch('sso.keycloak.client._jwks_client') as jwks_client:
+            jwks_client.return_value.get_signing_key_from_jwt.side_effect = jwt.PyJWKClientConnectionError('no connection')
+            self.assertRejected(self.get())
+
+    def test_inactive_client(self):
+        Client.objects.update(is_active=False)
+        self.assertRejected(self.get())
+
+    def test_inactive_application(self):
+        Client.objects.update(application=Application.objects.create(title='Shop', is_active=False))
+        self.assertRejected(self.get())
+
+    def test_inactive_user(self):
+        get_user_model().objects.update(is_active=False)
+        self.assertRejected(self.get())
+
+    def test_only_for_the_api(self):
+        token = self.get(scope='openid profile picture').wsgi_request.headers['Authorization']
+        response = self.client.get(reverse('oauth2:userinfo'), headers={'Authorization': token})
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_service_client(self):
+        """The account in Keycloak has another id"""
+        Client.objects.update(type='service')
+        self.assertRejected(self.get())
+        self.sso_client.refresh_from_db()
+        self.sso_client.ensure_service_user_exists()
+        # the token of a user, and one that another client got for itself
+        self.assertRejected(self.get())
+        self.assertRejected(self.get(client_id='other'))
+        response = self.get(sub=str(uuid4()), client_id='shop-web')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.wsgi_request.user, self.sso_client.user)
+
+
+class KeysTests(SimpleTestCase):
+    """Keycloak does not answer"""
+
+    def setUp(self):
+        self.client = _JWKClient('https://idp.example.com/certs')
+
+    def test_only_one_request_waits(self):
+        for error in (TimeoutError(), ConnectionResetError(), ValueError()):
+            with self.subTest(error), patch('jwt.PyJWKClient.fetch_data', side_effect=error) as fetch_data:
+                self.client._failed_at = None
+                for _ in range(3):
+                    with self.assertRaises(jwt.PyJWTError):
+                        self.client.get_signing_key('x')
+                self.assertEqual(fetch_data.call_count, 1)
+                self.client._failed_at -= self.client.RETRY_AFTER + 1
+                with self.assertRaises(jwt.PyJWTError):
+                    self.client.get_signing_key('x')
+                self.assertEqual(fetch_data.call_count, 2)
+
+    def test_last_keys_are_kept(self):
+        key = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(ApiTokenTests.key.public_key()))
+        with patch('jwt.PyJWKClient.fetch_data', return_value={'keys': [{**key, 'kid': 'x', 'use': 'sig'}]}):
+            self.client.get_signing_key('x')
+        with patch('jwt.PyJWKClient.fetch_data', side_effect=TimeoutError()) as fetch_data:
+            self.client.jwk_set_cache.jwk_set_with_timestamp = None  # expired
+            self.assertEqual(self.client.get_signing_key('x').key_id, 'x')
+            self.assertEqual(fetch_data.call_count, 1)
 
 
 class OnSaveTests(TestCase):
@@ -1335,6 +1450,60 @@ class KeycloakTests(TestCase):
         self.assertEqual(claims['roles'], [application_role.role.name])
         self.assertEqual(claims['sub'], str(self.user.uuid))
 
+    def get_access_token(self, client, scope):
+        """Login of self.user at an application that uses Keycloak"""
+        params = {'client_id': client.keycloak_client_id, 'response_type': 'code', 'scope': scope, 'redirect_uri': 'http://localhost/cb'}
+        page = self.browser.get(f"{endpoint('auth')}?{urlencode(params)}", allow_redirects=False)
+        response = self.submit_password(page, self.user) if page.status_code == 200 else page
+        code = parse_qs(urlsplit(response.headers['Location']).query)['code'][0]
+        return _send('POST', endpoint('token'), data={
+            'grant_type': 'authorization_code', 'code': code, 'redirect_uri': 'http://localhost/cb',
+            'client_id': client.keycloak_client_id, 'client_secret': client.client_secret}).json()
+
+    def test_api_with_token_of_keycloak(self):
+        client = Client.objects.create(name=uuid4().hex, type='web', redirect_uris='http://localhost/cb', scopes='openid profile role picture')
+        sync_client(self.admin, client)
+        self.sync(self.user)
+        url = reverse('api:v2_picture_me')
+        image = BytesIO()
+        Image.new('RGB', (300, 300)).save(image, 'PNG')
+
+        def upload(token):
+            return SSOClient().post(url, image.getvalue(), content_type='image/png', headers={'Authorization': f'Bearer {token}'})
+
+        tokens = self.get_access_token(client, 'openid picture')
+        self.assertEqual(upload(tokens['access_token']).status_code, 201)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.picture)
+        self.assertNotEqual(upload(tokens['id_token']).status_code, 201)
+        # the token has to be for the API, and for the picture
+        for scope, status_code in (('openid profile', 401), ('openid role', 200)):
+            token = self.get_access_token(client, scope)['access_token']
+            self.assertNotEqual(upload(token).status_code, 201)
+            response = SSOClient().get(url, headers={'Authorization': f'Bearer {token}'})
+            self.assertEqual(response.status_code, status_code, scope)
+
+    def test_api_with_service_account(self):
+        application, client = self.create_shop(scopes='openid users')
+        client.user.user_permissions.add(Permission.objects.get(codename='read_user'))
+        self.sync_shop(application, client)
+        token = _send('POST', endpoint('token'), data={
+            'grant_type': 'client_credentials', 'scope': 'users', 'client_id': client.keycloak_client_id,
+            'client_secret': client.client_secret}).json()['access_token']
+        response = SSOClient().get(reverse('api:v2_users'), headers={'Authorization': f'Bearer {token}'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.wsgi_request.user, client.user)
+
+    def test_missing_scope_does_not_stop_the_rest(self):
+        application, client = self.create_shop(scopes='openid profile users')
+        sync_application(self.admin, application)
+        with patch('sso.keycloak.sync.OPTIONAL_SCOPES', {'profile', 'users', 'unknown'}):
+            client.scopes += ' unknown'
+            with self.assertRaisesMessage(KeycloakError, 'missing in the realm: unknown'):
+                sync_client(self.admin, client)
+        client.scopes = 'openid profile users'
+        self.assertEqual(sync_client(self.admin, client), [])
+
     def test_client_settings(self):
         application = Application.objects.create(title=uuid4().hex)
         sync_application(self.admin, application)
@@ -1347,7 +1516,7 @@ class KeycloakTests(TestCase):
             return {scope['name'] for scope in self.admin.get(f'{path}/{kind}-client-scopes')}
 
         self.assertEqual(scopes('default'), {'basic', 'acr'})
-        self.assertEqual(scopes('optional'), {'profile', 'offline_access'})
+        self.assertEqual(scopes('optional'), {'profile', 'offline_access', 'picture'})
 
         # a new client id and other settings don't create a second client
         client.keycloak_client_id, client.scopes, client.type = f'new-{uuid4().hex}', 'openid email', 'native'

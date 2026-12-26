@@ -287,6 +287,15 @@ such mapper. The assignment is made in the SSO ("application" of the client); th
 the application gets a new title. It recognizes its clients by the two attributes and leaves all others alone. The attributes are
 available through the admin API of Keycloak (`GET /admin/realms/<realm>/clients/<internal ID>`).
 
+As soon as `SSO_KEYCLOAK_URL` is set, the API of the SSO (`/api/`) also accepts access tokens of Keycloak. The client has to ask for at least one of the scopes `role`, `picture`
+or `users`, only then the SSO is in the audience of the token. It needs the scope in the SSO as well, and the permissions of the
+user in the SSO apply. The token of a service client stands for the service account of the client in the SSO. The realm needs a
+client scope with an audience mapper for each of the three, see `keycloak_setup`.
+
+Differences to the tokens of the SSO: after a change of the password a token of Keycloak is valid until it expires. And the API does
+not check the second factor, it relies on the login at Keycloak. Somebody who has just become an administrator can use the API without
+a second factor until the role `second-factor-required` is synced and the user has to log in again.
+
 1. Enable `SSO_KEYCLOAK_SYNC` and run `keycloak_sync` regularly. Passwords and TOTP devices are kept up to date in Keycloak
    as long as the login is at the SSO. Passkeys and security keys can't be transferred, these users have to set up a new
    second factor at their first login.

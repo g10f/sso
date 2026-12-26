@@ -16,7 +16,7 @@ from django.utils.crypto import salted_hmac
 from sso.accounts.models import Application, ApplicationRole
 from sso.accounts.models.application import get_applicationrole_ids
 from sso.keycloak import naming
-from sso.keycloak.client import KeycloakError, KeycloakNotReachable
+from sso.keycloak.client import API_SCOPES, KeycloakError, KeycloakNotReachable
 from sso.keycloak.credentials import password_to_keycloak, totp_to_keycloak
 from sso.oauth2.models import Client
 from sso.organisations.models import AdminRegion, Organisation, OrganisationCountry
@@ -39,7 +39,9 @@ MAX_REMOVED = 20
 
 # Every client gets these scopes, the others only if it is allowed to use them in the SSO and asks for them.
 DEFAULT_SCOPES = {'basic', 'acr'}
-OPTIONAL_SCOPES = {'profile', 'email', 'address', 'phone', 'offline_access'}
+# additionally for service clients: the claim client_id shows that the client got the token for itself, see tokens.py
+SERVICE_SCOPES = {'service_account'}
+OPTIONAL_SCOPES = {'profile', 'email', 'address', 'phone', 'offline_access'} | API_SCOPES
 
 PAGE_SIZE = 500
 
@@ -272,11 +274,14 @@ def sync_client(admin, client):
     if changes and only_scheme:
         changes.append(f"{', '.join(sorted(only_scheme))} left out, Keycloak does not support an address that is only a scheme")
 
-    changes += _sync_scopes(admin, path, set(client.scopes.split()))
+    scope_changes, missing_scopes = _sync_scopes(admin, path, client)
+    changes += scope_changes
     if container:
         changes += _sync_role_scope(admin, path, container)
     if client.type == 'service' and client.user:
         changes += _sync_service_account(admin, path, client.user)
+    if missing_scopes:  # last, so that everything else is synced
+        raise KeycloakError(f"client scopes are missing in the realm: {' '.join(missing_scopes)}")
     return changes
 
 
@@ -294,20 +299,26 @@ def _sync_mapper(admin, path, current, container):
     return ['claim roles updated']
 
 
-def _sync_scopes(admin, path, allowed):
+def _sync_scopes(admin, path, client):
+    """(changes, scopes that don't exist in the realm)"""
     changes = []
+    missing = []
+    default_scopes = DEFAULT_SCOPES | SERVICE_SCOPES if client.type == 'service' else DEFAULT_SCOPES
     available = None
-    for kind, wanted in (('default', DEFAULT_SCOPES), ('optional', OPTIONAL_SCOPES & allowed)):
+    for kind, wanted in (('default', default_scopes), ('optional', OPTIONAL_SCOPES & set(client.scopes.split()))):
         current = {scope['name']: scope['id'] for scope in admin.get(f'{path}/{kind}-client-scopes')}
         for name in sorted(current.keys() - wanted):
             admin.realm('DELETE', f'{path}/{kind}-client-scopes/{current[name]}')
         for name in sorted(wanted - current.keys()):
             if available is None:
                 available = {scope['name']: scope['id'] for scope in admin.get('/client-scopes')}
-            admin.realm('PUT', f'{path}/{kind}-client-scopes/{available[name]}')
+            if name in available:
+                admin.realm('PUT', f'{path}/{kind}-client-scopes/{available[name]}')
+            else:
+                missing.append(name)
         if current.keys() != wanted:
             changes.append(f"{kind} scopes: {' '.join(sorted(wanted))}")
-    return changes
+    return changes, missing
 
 
 def _sync_role_scope(admin, path, container):
