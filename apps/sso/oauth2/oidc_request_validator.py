@@ -207,7 +207,9 @@ class OIDCRequestValidator(RequestValidator):
 
         otp_device = getattr(request.user, 'otp_device', None)
         authorization_code = AuthorizationCode(client=client, code=code['code'], user=request.user,
-                                               otp_device=otp_device, redirect_uri=request.redirect_uri, state=state,
+                                               otp_device=otp_device,
+                                               is_verified_by_keycloak=getattr(request.user, 'is_verified_by_keycloak', False),
+                                               redirect_uri=request.redirect_uri, state=state,
                                                scopes=' '.join(request.scopes), code_challenge=code_challenge,
                                                code_challenge_method=code_challenge_method, nonce=nonce)
         authorization_code.save()
@@ -369,6 +371,7 @@ class OIDCRequestValidator(RequestValidator):
             return None
         # used for the acr claim, see OAuth2Backend for the authorization code
         device_code_obj.user.otp_device = device_code_obj.otp_device
+        device_code_obj.user.is_verified_by_keycloak = device_code_obj.is_verified_by_keycloak
         # the scopes and user approved on the verification page
         request.user = device_code_obj.user
         request.scopes = device_code_obj.scopes.split()
@@ -456,6 +459,10 @@ class OIDCRequestValidator(RequestValidator):
         return []
 
     def validate_user(self, username, password, client, request, *args, **kwargs):
+        if settings.SSO_KEYCLOAK_LOGIN:
+            # the passwords in the SSO are outdated, and there would be no second factor
+            logger.warning('grant_type=password is not possible with the login at Keycloak')
+            return False
         # legacy client's can use grant_type=password
         # http://tools.ietf.org/html/rfc6749#section-4.3
         user = authenticate(username=username, password=password)

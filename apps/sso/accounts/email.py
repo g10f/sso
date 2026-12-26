@@ -20,6 +20,11 @@ def send_account_created_email(user, request, token_generator=default_pwd_reset_
                                apply_async=None,
                                countdown=0
                                ):
+    if settings.SSO_KEYCLOAK_LOGIN:
+        # the mail has a link to set the password
+        from sso.keycloak.account import send_password_email
+        send_password_email(user, request)
+        return
     use_https = request.is_secure()
     current_site = get_current_site(request)
     site_name = settings.SSO_SITE_NAME

@@ -1,0 +1,8 @@
+{% extends "base_site.html" %}
+{% load i18n %}
+{% block title %}{% translate "Log in" %}{% endblock %}
+{% block content %}
+  <h1>{% translate "Log in" %}</h1>
+  <p>{% translate "The login could not be completed. Please try again." %}</p>
+  <p><a class="btn btn-primary" href="{{ login_url }}">{% translate "Log in" %}</a></p>
+{% endblock %}

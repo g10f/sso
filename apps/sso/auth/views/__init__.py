@@ -20,7 +20,7 @@ from django.utils.translation import gettext_lazy as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.generic.edit import FormView
-from sso.auth import is_otp_login, auth_login
+from sso.auth import KEYCLOAK_SID_KEY, is_otp_login, auth_login
 from sso.auth.forms import EmailAuthenticationForm, AuthenticationTokenForm
 from sso.auth.models import Device
 from sso.auth.utils import get_safe_login_redirect_url, get_request_param, get_device_classes_for_user
@@ -51,8 +51,12 @@ def get_login_success_url(request, user, mfa_check=True):
     Where a successful login continues: the safe next url without prompt=login (the login was
     done here), or first the page of a required action.
     """
-    success_url = remove_value_from_url_param(get_safe_login_redirect_url(request), 'prompt', 'login')
-    display = request.GET.get('display')
+    return get_success_url(user, get_safe_login_redirect_url(request), request.GET.get('display'), mfa_check)
+
+
+def get_success_url(user, next_url, display=None, mfa_check=True):
+    """next_url must be checked by the caller, e.g. with get_safe_login_redirect_url"""
+    success_url = remove_value_from_url_param(next_url, 'prompt', 'login')
     query_string = {REDIRECT_FIELD_NAME: success_url}
     if mfa_check and user.is_mfa_required and display not in ['popup']:
         return "%s?%s" % (reverse('auth:mfa-detail'), urlencode(query_string))
@@ -82,6 +86,10 @@ class LoginView(FormView):
     @method_decorator(throttle(duration=settings.SSO_THROTTLING_DURATION, max_calls=settings.SSO_THROTTLING_MAX_CALLS,
                                key_fields=['username']))
     def dispatch(self, request, *args, **kwargs):
+        if settings.SSO_KEYCLOAK_LOGIN:
+            # GET and POST: the passwords in the SSO are outdated
+            query = request.GET.urlencode()
+            return redirect(reverse('keycloak:login') + (f'?{query}' if query else ''))
         return super().dispatch(request, *args, **kwargs)
 
     def get(self, request, *args, **kwargs):
@@ -268,7 +276,11 @@ def logout(request, next_page=None, template_name='sso_auth/logged_out.html', re
     """
     # save the user
     user = request.user
+    keycloak_session_id = request.session.get(KEYCLOAK_SID_KEY)
     auth_logout(request)
+    if keycloak_session_id and settings.SSO_KEYCLOAK_LOGIN:
+        from sso.keycloak.views import end_keycloak_session
+        end_keycloak_session(keycloak_session_id)
     # 1. check if we have a post_logout_redirect_uri which is registered
     redirect_to = settings.LOGIN_REDIRECT_URL
     redirect_uri = get_request_param(request, OIDC_LOGOUT_REDIRECT_FIELD_NAME)

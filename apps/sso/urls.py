@@ -36,6 +36,7 @@ urlpatterns = [
     path('organisations/', include('sso.organisations.urls')),
     path('emails/', include('sso.emails.urls')),
     path('oauth2/', include('sso.oauth2.urls')),
+    path('keycloak/', include('sso.keycloak.urls')),
     path('api/', include('sso.api.urls')),
     # field is restricted to the chained_model_field of the ChainedForeignKey, because it is passed to queryset.filter()
     re_path(r'^chained_filter/organisations/OrganisationCountry/(?P<field>association)/(?P<value>[0-9]+)/$', filterchain,

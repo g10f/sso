@@ -6,6 +6,10 @@
 #
 amqp==5.4.2
     # via kombu
+argon2-cffi==25.1.0
+    # via -r requirements/base.in
+argon2-cffi-bindings==26.2.0
+    # via argon2-cffi
 asgiref==3.13.0
     # via django
 billiard==4.3.2
@@ -21,7 +25,9 @@ celery==5.7.0
 certifi==2026.10.23
     # via requests
 cffi==2.1.1
-    # via cryptography
+    # via
+    #   argon2-cffi-bindings
+    #   cryptography
 charset-normalizer==3.5.2
     # via requests
 click==8.5.0

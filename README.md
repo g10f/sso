@@ -49,6 +49,7 @@ The Django project lives under `apps/`. The main packages are:
 | `sso.access_requests` | Requesting and extending access to organisations |
 | `sso.emails` | Managed e-mail addresses and forwarding |
 | `sso.impersonate` | Superuser "log in as" another user |
+| `sso.keycloak` | Prototype: login at Keycloak, sync of clients, roles, centers and users to it |
 | `l10n` | Countries, currencies and localisation data |
 
 ## Quick start with Docker
@@ -244,10 +245,35 @@ loaded if present and can override anything.
 | `SSO_THROTTLE_PROXY_COUNT` | *(unset)* | Number of entries that follow the client IP in the `X-Forwarded-For` header reaching the app: `0` for a single reverse proxy (e.g. one nginx), `1` for two proxies in a row that each append the address they see. Used to derive the real client IP for throttling and for the last IP address shown in the user admin. If the header has a different length, e.g. because a client sent its own `X-Forwarded-For`, the address of the direct peer (the last proxy) is used. Must be exact: too low and all clients share the address of the proxy, too high and a client can spoof its IP. Unset falls back to ipware's default parsing, which a client can spoof. |
 | `SSO_THROTTLE_PROXY_DEBUG` | `False` | Temporary diagnostic aid for choosing `SSO_THROTTLE_PROXY_COUNT`. When enabled, the throttle decorator logs the view name, the raw `X-Forwarded-For`, `REMOTE_ADDR` and the client IP ipware resolves for each candidate proxy count. Call a throttled endpoint from outside without sending your own `X-Forwarded-For`; the smallest proxy count whose resolved IP is your real public IP is the value to configure. Turn off in production. |
 | `SSO_LEGACY_USERINFO_ENDPOINT` | `False` | Temporary, until all clients are adapted: when enabled, `userinfo_endpoint` in the OpenID Connect discovery document points to the v2 users API (`/api/v2/users/me/`, includes organisations) instead of the standard userinfo endpoint. |
+| `SSO_KEYCLOAK_LOGIN` | `False` | Prototype: log in at a Keycloak realm instead of with the login form of the SSO. From then on passwords and second factors are managed only in Keycloak: the pages of the SSO for them redirect there, and new users get the mail to set their password from Keycloak. See [Login at Keycloak](#login-at-keycloak-prototype). |
+| `SSO_KEYCLOAK_SYNC` | `False` | Prototype: sync changed users, clients, roles and centers to Keycloak right after the request. `manage.py keycloak_sync` still has to run regularly, it repairs what was missed. |
+| `SSO_KEYCLOAK_URL` | – | Base URL of Keycloak without a slash at the end |
+| `SSO_KEYCLOAK_REALM` | `sso` | Name of the realm |
+| `SSO_KEYCLOAK_CLIENT_ID` | `sso` | Client of the SSO in the realm, for the login and as service account for the sync |
+| `SSO_KEYCLOAK_CLIENT_SECRET` | – | Secret of this client |
 | `SSO_DEVICE_AUTHORIZATION_GRANT` | `False` | Feature flag for the OAuth2 Device Authorization Grant (RFC 8628) for clients without a browser or keyboard (TVs, CLIs). In addition, each client must be allowed to use it ("device authorization grant" in the client admin, public `native` clients only). Work in progress: when disabled, the `device_authorization` and `device` endpoints return 404 and the token endpoint rejects the grant type. |
 | `SSO_RECAPTCHA_ENABLED` | `True` | Enable reCAPTCHA on registration |
 | `RECAPTCHA_PUBLIC_KEY` / `RECAPTCHA_PRIVATE_KEY` | *(Google test keys)* | reCAPTCHA keys – set your own |
 | `SSO_2FA_HELP_URL` | `''` | External 2FA help page |
+
+#### Login at Keycloak (prototype)
+
+The SSO stays the source of users, roles, clients and centers and stays the OpenID Connect provider of its clients. Only
+the login happens at Keycloak. The realm needs a login flow that asks for the second factor and reports it in the claim
+`amr`, the realm role `second-factor-required`, a mail server and the reset of passwords enabled.
+The reset needs an own flow that demands a login afterwards, because Keycloak's flow logs in without the second factor.
+
+| Command | Description |
+| --- | --- |
+| `keycloak_setup` | Creates a realm for tests. It shows which settings the SSO needs. |
+| `keycloak_sync` | Syncs everything, only differences are written. Exits with an error if anything could not be synced. Stops before it would disable or remove more than 20 objects of a kind (`--max-removed`). |
+| `keycloak_import_credentials` | Way back: takes passwords and TOTP devices that were changed in Keycloak from a realm export. |
+
+1. Enable `SSO_KEYCLOAK_SYNC` and run `keycloak_sync` regularly. Passwords and TOTP devices are kept up to date in Keycloak
+   as long as the login is at the SSO. Passkeys and security keys can't be transferred, these users have to set up a new
+   second factor at their first login.
+2. Run `keycloak_sync` once more without errors, then enable `SSO_KEYCLOAK_LOGIN`. Passwords and devices in Keycloak are
+   never overwritten from then on. Note the time for the way back.
 
 ### Media, storage & misc
 

@@ -113,6 +113,16 @@ SSO_THROTTLE_PROXY_DEBUG = os.getenv('SSO_THROTTLE_PROXY_DEBUG', 'False').lower(
 SSO_LEGACY_USERINFO_ENDPOINT = os.getenv('SSO_LEGACY_USERINFO_ENDPOINT', 'False').lower() in ('true', '1', 't')
 # feature flag for the OAuth2 Device Authorization Grant (RFC 8628), disabled by default while it is being completed
 SSO_DEVICE_AUTHORIZATION_GRANT = os.getenv('SSO_DEVICE_AUTHORIZATION_GRANT', 'False').lower() in ('true', '1', 't')
+# Login at a Keycloak realm that has the same users with the same ids. The sync and the commands of sso.keycloak only
+# need the connection, SSO_KEYCLOAK_LOGIN additionally replaces the login form.
+SSO_KEYCLOAK_LOGIN = os.getenv('SSO_KEYCLOAK_LOGIN', 'False').lower() in ('true', '1', 't')
+# Sync every change to Keycloak right after the request. Without it only the command keycloak_sync does.
+SSO_KEYCLOAK_SYNC = os.getenv('SSO_KEYCLOAK_SYNC', 'False').lower() in ('true', '1', 't')
+SSO_KEYCLOAK_URL = os.getenv('SSO_KEYCLOAK_URL', '')  # e.g. https://idp.example.com, without a slash at the end
+SSO_KEYCLOAK_REALM = os.getenv('SSO_KEYCLOAK_REALM', 'sso')
+SSO_KEYCLOAK_CLIENT_ID = os.getenv('SSO_KEYCLOAK_CLIENT_ID', 'sso')
+SSO_KEYCLOAK_CLIENT_SECRET = os.getenv('SSO_KEYCLOAK_CLIENT_SECRET', '')
+
 SSO_DEFAULT_THEME = os.getenv("SSO_DEFAULT_THEME", 'auto')
 SSO_ENABLE_PLAUSIBLE = os.getenv('SSO_ENABLE_PLAUSIBLE', 'False').lower() in ('true', '1', 't')
 # Celery settings see https://www.cloudamqp.com/docs/celery.html
@@ -347,7 +357,8 @@ INSTALLED_APPS = [
     'sso.oauth2',
     'sso.api',
     'sso.access_requests',
-    'sso.components'
+    'sso.components',
+    'sso.keycloak',
 ]
 # The package of the theme that builds on this image (Dockerfile of the theme: ENV SSO_THEME=<package>).
 # Its templates and static files come first; its __version__ is shown as the version of the site.
@@ -368,6 +379,9 @@ AUTHENTICATION_BACKENDS = (
 PASSWORD_HASHERS = (
     'django.contrib.auth.hashers.PBKDF2PasswordHasher',
     'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+    # Only verifies hashes imported from other systems. New passwords use the first hasher, and an Argon2 hash is
+    # replaced with it at the next login.
+    'django.contrib.auth.hashers.Argon2PasswordHasher',
 )
 
 LOGIN_REDIRECT_URL = '/'

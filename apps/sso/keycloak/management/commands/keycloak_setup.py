@@ -1,0 +1,157 @@
+import os
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+from django.urls import reverse
+from sso.keycloak.client import ADMIN_SCOPE, KeycloakAdmin, KeycloakError, _send
+from sso.keycloak.sync import SECOND_FACTOR_ROLE
+from sso.utils.url import get_base_url
+
+SERVICE_ACCOUNT_ROLES = ['manage-users', 'manage-clients', 'manage-realm', 'view-users', 'view-clients', 'view-realm']
+FLOW = 'browser with second factor'
+SESSION_MAX_AGE = '36000'  # seconds, the default of Keycloak
+
+
+class Command(BaseCommand):
+    help = 'Creates a new realm for tests: login flow with a second factor, user profile and the client of ' \
+           'the SSO. Needs KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD in the environment. Never changes an existing realm.'
+
+    def handle(self, *args, **options):
+        if not settings.SSO_KEYCLOAK_URL or not settings.SSO_KEYCLOAK_CLIENT_SECRET:
+            raise CommandError('SSO_KEYCLOAK_URL and SSO_KEYCLOAK_CLIENT_SECRET must be set.')
+        try:
+            credentials = {'username': os.environ['KEYCLOAK_ADMIN'], 'password': os.environ['KEYCLOAK_ADMIN_PASSWORD']}
+        except KeyError as e:
+            raise CommandError(f'The environment variable {e} is missing.')
+
+        def get_token():
+            url = f'{settings.SSO_KEYCLOAK_URL}/realms/master/protocol/openid-connect/token'
+            return _send('POST', url, data={'grant_type': 'password', 'client_id': 'admin-cli', **credentials}).json()
+
+        self.admin = KeycloakAdmin(get_token)
+        try:
+            self.create_realm()
+            self.create_user_profile()
+            self.create_browser_flow()
+            self.create_reset_flow()
+            self.create_sso_client()
+        except KeycloakError as e:
+            raise CommandError(str(e))
+        self.stdout.write(self.style.SUCCESS(f'Realm {settings.SSO_KEYCLOAK_REALM} created.'))
+
+    def create_realm(self):
+        self.admin.request('POST', '', json={
+            'realm': settings.SSO_KEYCLOAK_REALM, 'enabled': True, 'loginWithEmailAllowed': True,
+            'registrationAllowed': False, 'resetPasswordAllowed': True, 'editUsernameAllowed': True,
+            'bruteForceProtected': True, 'permanentLockout': False,
+            # all values: Keycloak uses 0 instead of its defaults for the missing ones of an incomplete policy
+            'otpPolicyType': 'totp', 'otpPolicyAlgorithm': 'HmacSHA1', 'otpPolicyDigits': 6, 'otpPolicyPeriod': 30,
+            'otpPolicyInitialCounter': 0, 'otpPolicyLookAheadWindow': settings.SSO_TOTP_TOLERANCE,
+            'webAuthnPolicyPasswordlessPasskeysEnabled': True,
+            'eventsEnabled': True, 'internationalizationEnabled': True, 'supportedLocales': ['de', 'en']})
+        self.admin.realm('POST', '/roles', json={'name': SECOND_FACTOR_ROLE})
+
+    def create_user_profile(self):
+        # The SSO is the source of these values: it can change them (the username because of editUsernameAllowed), users can
+        # only see them. And nothing is required, so that an incomplete profile doesn't stop the login
+        permissions = {'view': ['admin', 'user'], 'edit': ['admin']}
+        names = ['username', 'email', 'firstName', 'lastName']
+        self.admin.realm('PUT', '/users/profile', json={
+            'attributes': [{'name': name, 'displayName': '${%s}' % name, 'permissions': permissions} for name in names],
+            'unmanagedAttributePolicy': 'ADMIN_EDIT'})
+
+    def create_browser_flow(self):
+        """
+        Everybody who has a second factor is asked for it. Who has the role SECOND_FACTOR_ROLE and none yet has to set one
+        up. A passkey replaces the password and the second factor. Who has one but logs in with the password is asked for it,
+        otherwise the password alone would be enough.
+        """
+        path = '/authentication/flows'
+        self.admin.realm('POST', path, json={'alias': FLOW, 'providerId': 'basic-flow', 'topLevel': True,
+                                             'builtIn': False})
+        self.add_execution(FLOW, 'auth-cookie', 'ALTERNATIVE')
+        self.add_flow(FLOW, 'login forms', 'ALTERNATIVE')
+        self.add_execution('login forms', 'auth-username-password-form', 'REQUIRED')
+
+        flow = 'second factor'
+        self.add_flow('login forms', flow, 'CONDITIONAL')
+        self.add_execution(flow, 'conditional-user-configured', 'REQUIRED')
+        self.add_condition(flow, 'webauthn-passwordless', included=False)
+        self.add_execution(flow, 'auth-otp-form', 'ALTERNATIVE', amr='otp')
+        self.add_execution(flow, 'webauthn-authenticator', 'ALTERNATIVE', amr='hwk')
+        self.add_execution(flow, 'webauthn-authenticator-passwordless', 'ALTERNATIVE')  # reported below
+
+        flow = 'second factor is mandatory'
+        self.add_flow('login forms', flow, 'CONDITIONAL')
+        self.add_execution(flow, 'conditional-user-role', 'REQUIRED', condUserRole=SECOND_FACTOR_ROLE, negate='false')
+        self.add_condition(flow, 'webauthn-passwordless##otp##webauthn', included=False)
+        self.add_execution(flow, 'auth-otp-form', 'REQUIRED')
+        # Keycloak doesn't report by itself that a device was set up or a passkey was used, this step does it
+        self.add_execution(flow, 'allow-access-authenticator', 'REQUIRED', amr='mfa')
+
+        flow = 'report the passkey'
+        self.add_flow('login forms', flow, 'CONDITIONAL')
+        self.add_condition(flow, 'webauthn-passwordless', included=True)
+        self.add_execution(flow, 'allow-access-authenticator', 'REQUIRED', amr='mfa')
+
+        self.admin.realm('PUT', '', json={'browserFlow': FLOW})
+
+    def create_reset_flow(self):
+        """
+        Forgotten password: the mail leads to a new password, then the user has to log in as usual. Keycloak's own flow logs
+        the user in without the second factor.
+        """
+        flow = 'reset password and log in again'
+        self.admin.realm('POST', '/authentication/flows', json={'alias': flow, 'providerId': 'basic-flow', 'topLevel': True,
+                                                                'builtIn': False})
+        self.add_execution(flow, 'reset-credentials-choose-user', 'REQUIRED')
+        self.add_execution(flow, 'reset-credential-email', 'REQUIRED', **{'force-login': 'true'})
+        self.add_execution(flow, 'reset-password', 'REQUIRED')
+        self.admin.realm('PUT', '', json={'resetCredentialsFlow': flow})
+
+    def add_condition(self, flow, credentials, included):
+        self.add_execution(flow, 'conditional-credential', 'REQUIRED', credentials=credentials, included=str(included).lower())
+
+    def add_flow(self, parent, alias, requirement):
+        self.admin.realm('POST', f'/authentication/flows/{parent}/executions/flow',
+                         json={'alias': alias, 'type': 'basic-flow', 'provider': 'registration-page-form'})
+        return self.set_requirement(parent, 'displayName', alias, requirement)
+
+    def add_execution(self, parent, provider, requirement, amr=None, **config):
+        """amr: value for the claim amr of the tokens when this step was successful"""
+        self.admin.realm('POST', f'/authentication/flows/{parent}/executions/execution', json={'provider': provider})
+        execution = self.set_requirement(parent, 'providerId', provider, requirement)
+        if amr:
+            config.update({'default.reference.value': amr, 'default.reference.maxAge': SESSION_MAX_AGE})
+        if config:
+            self.admin.realm('POST', f'/authentication/executions/{execution}/config', json={
+                'alias': f'{parent} {provider}', 'config': config})
+
+    def set_requirement(self, parent, key, value, requirement):
+        path = f'/authentication/flows/{parent}/executions'
+        execution = next(e for e in self.admin.get(path) if e['level'] == 0 and e.get(key) == value)
+        self.admin.realm('PUT', path, json={**execution, 'requirement': requirement})
+        return execution['id']
+
+    def create_sso_client(self):
+        base_url = get_base_url()
+        self.admin.realm('POST', '/clients', json={
+            'clientId': settings.SSO_KEYCLOAK_CLIENT_ID, 'name': 'SSO', 'baseUrl': base_url, 'secret': settings.SSO_KEYCLOAK_CLIENT_SECRET,
+            'publicClient': False, 'standardFlowEnabled': True, 'directAccessGrantsEnabled': False,
+            'serviceAccountsEnabled': True, 'fullScopeAllowed': False, 'redirectUris': [base_url + reverse('keycloak:callback')],
+            'frontchannelLogout': True,
+            'attributes': {'pkce.code.challenge.method': 'S256',
+                           'frontchannel.logout.url': base_url + reverse('keycloak:frontchannel-logout'),
+                           'frontchannel.logout.session.required': 'true'},
+            'protocolMappers': [{
+                'name': 'amr', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-amr-mapper',
+                'config': {'id.token.claim': 'true', 'access.token.claim': 'false'}}]})
+        client = self.admin.get('/clients', clientId=settings.SSO_KEYCLOAK_CLIENT_ID)[0]
+        account = self.admin.get(f"/clients/{client['id']}/service-account-user")
+        management = self.admin.get('/clients', clientId='realm-management')[0]
+        roles = [r for r in self.admin.get(f"/clients/{management['id']}/roles") if r['name'] in SERVICE_ACCOUNT_ROLES]
+        self.admin.realm('POST', f"/users/{account['id']}/role-mappings/clients/{management['id']}", json=roles)
+        # without full scope the roles only get into the token if they are in the scope of the client
+        self.admin.realm('POST', f"/clients/{client['id']}/scope-mappings/clients/{management['id']}", json=roles)
+        admin_scope = next(scope for scope in self.admin.get('/client-scopes') if scope['name'] == ADMIN_SCOPE)
+        self.admin.realm('PUT', f"/clients/{client['id']}/optional-client-scopes/{admin_scope['id']}")

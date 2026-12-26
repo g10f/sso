@@ -13,6 +13,7 @@ class OAuth2Backend(SSOBackend):
                 # TODO: add otp_device to refresh token
                 if hasattr(token, 'otp_device'):
                     user.otp_device = token.otp_device
+                    user.is_verified_by_keycloak = token.is_verified_by_keycloak
             except Exception as e:
                 logger.error(e)
             return user

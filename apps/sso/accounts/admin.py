@@ -4,7 +4,7 @@ from sorl.thumbnail.admin import AdminImageMixin
 from sso.accounts.models.user_data import Membership
 
 from django.conf import settings
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.admin import SimpleListFilter
 from django.contrib.admin.utils import model_ngettext, flatten_fieldsets
 from django.contrib.auth import get_user_model
@@ -12,6 +12,7 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin, GroupAdmin a
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.mail.message import EmailMessage
 from django.db.models import Q
+from django.http import HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils.encoding import force_str
@@ -556,6 +557,13 @@ class UserAdmin(VersionAdmin, AdminImageMixin, DjangoUserAdmin):
             return []
         else:
             return super().get_formsets(request, obj)
+
+    def user_change_password(self, request, id, form_url=''):
+        if settings.SSO_KEYCLOAK_LOGIN:
+            # A new password in the SSO would have no effect, and the old one would stay valid.
+            messages.error(request, _('Passwords are managed in Keycloak. Please change it in the admin console there.'))
+            return HttpResponseRedirect(reverse('admin:accounts_user_change', args=[id]))
+        return super().user_change_password(request, id, form_url)
 
     def get_fieldsets(self, request, obj=None):
         """

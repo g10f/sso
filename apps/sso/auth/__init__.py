@@ -15,6 +15,9 @@ DEVICE_KEY = 'dev'
 SESSION_KEY = 'sub'
 # shorter version of django _auth_user_hash
 HASH_SESSION_KEY = 'au_hash'
+# only set by a login at Keycloak: session id there, and whether a second factor was used
+KEYCLOAK_SID_KEY = 'kc_sid'
+KEYCLOAK_2FA_KEY = 'kc_2fa'
 
 
 def _get_user_session_key(request):
@@ -72,9 +75,20 @@ def auth_login(request, user, backend=None):
     request.session[SESSION_KEY] = _get_user_key(user)
     request.session[BACKEND_SESSION_KEY] = backend
     request.session[HASH_SESSION_KEY] = session_auth_hash
-    request.session[SESSION_AUTH_DATE] = int(time.time())
+    # a login at Keycloak can be older than this request
+    request.session[SESSION_AUTH_DATE] = getattr(user, '_auth_time', None) or int(time.time())
     if device_id:
         request.session[DEVICE_KEY] = device_id
+
+    # values of a previous login must not survive a login without them
+    request.session.pop(KEYCLOAK_SID_KEY, None)
+    request.session.pop(KEYCLOAK_2FA_KEY, None)
+    keycloak = getattr(user, '_auth_keycloak', None)
+    if keycloak:
+        request.session.pop(DEVICE_KEY, None)
+        request.session[KEYCLOAK_SID_KEY] = keycloak['sid']
+        request.session[KEYCLOAK_2FA_KEY] = keycloak['is_verified']
+
     request.session.set_expiry(expiry)
 
     if hasattr(request, 'user'):

@@ -843,6 +843,8 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     @property
     def is_verified(self):
+        if getattr(self, 'is_verified_by_keycloak', False):
+            return True
         if hasattr(self, 'otp_device'):
             return self.otp_device is not None
         return False

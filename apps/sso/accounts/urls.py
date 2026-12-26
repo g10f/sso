@@ -7,6 +7,7 @@ from .views import account, PasswordCreateCompleteView, usernote
 from .views import emails, confirm_email
 from .views import onetimemessage
 from .views import organisation
+from sso.keycloak.account import login_page, managed_by_keycloak, security_page
 from .views import password_change, profile, contact, delete_profile
 
 app_name = 'accounts'
@@ -35,16 +36,16 @@ urlpatterns = [
     path('email/confirm/<str:uidb64>/<str:token>/', confirm_email, name='confirm_email'),
     path('emails/', emails, name='emails'),
     path('profile/delete/', delete_profile, name='delete_profile'),
-    path('password_change/', password_change, name='password_change'),
+    path('password_change/', managed_by_keycloak(security_page)(password_change), name='password_change'),
     path('password_change/done/', PasswordChangeDoneView.as_view(), name='password_change_done'),
-    path('password_reset/', PasswordResetView.as_view(), name='password_reset'),
+    path('password_reset/', managed_by_keycloak(login_page)(PasswordResetView.as_view()), name='password_reset'),
     path('password_reset/done/', PasswordResetDoneView.as_view(template_name='accounts/password_reset_done.html'), name='password_reset_done'),
     path('password_resend/done/', TemplateView.as_view(template_name="accounts/password_resend_done.html"), name='password_resend_done'),
     path('reset/done/', PasswordResetCompleteView.as_view(template_name='accounts/password_reset_complete.html'), name='password_reset_complete'),
-    path('reset/<slug:uidb64>/<slug:token>/', PasswordResetConfirmView.as_view(), name='password_reset_confirm'),
+    path('reset/<slug:uidb64>/<slug:token>/', managed_by_keycloak(login_page)(PasswordResetConfirmView.as_view()), name='password_reset_confirm'),
     # must be before 'create/<slug:uidb64>/<slug:token>/'
     path('create/done/<slug:uidb64>/', PasswordCreateCompleteView.as_view(), name='password_create_complete'),
-    path('create/<slug:uidb64>/<slug:token>/', PasswordCreateConfirmView.as_view(), name='password_create_confirm'),
+    path('create/<slug:uidb64>/<slug:token>/', managed_by_keycloak(login_page)(PasswordCreateConfirmView.as_view()), name='password_create_confirm'),
     path('organisation_change/<int:pk>/', organisation.OrganisationChangeDetailView.as_view(), name='organisationchange_detail'),
     path('organisation_change/me/', organisation.OrganisationChangeUpdateView.as_view(), name='organisationchange_me'),
     path('organisation_change/', organisation.OrganisationChangeList.as_view(), name='organisationchange_list'),

@@ -43,6 +43,13 @@ class ProfileForm(forms.Form):
         self.fields['default_device'].choices = [(d.device_id, d.default_name()) for d in get_device_classes_for_user(user)]
         self.user = user
 
+    def update_profile(self, **values):
+        # save() instead of update(), which sends no signal for the sync to Keycloak
+        for profile in Profile.objects.filter(user=self.user):
+            for name, value in values.items():
+                setattr(profile, name, value)
+            profile.save(update_fields=list(values))
+
     def save(self):
         default_device = self.cleaned_data.get('default_device')
         delete = self.cleaned_data.get('delete')
@@ -51,19 +58,19 @@ class ProfileForm(forms.Form):
         if is_otp_enabled is not None:
             if is_otp_enabled:
                 if Profile.objects.filter(user=self.user).exists():
-                    Profile.objects.filter(user=self.user).update(is_otp_enabled=True)
+                    self.update_profile(is_otp_enabled=True)
                 else:
                     device = Device.objects.filter(user=self.user).first()
                     if device:
                         Profile.objects.create(user=self.user, default_device=device, is_otp_enabled=True)
             else:
-                Profile.objects.filter(user=self.user).update(is_otp_enabled=False)
+                self.update_profile(is_otp_enabled=False)
 
         if default_device:
             if not hasattr(self.user, 'sso_auth_profile'):
                 Profile.objects.create(user=self.user, default_device_id=default_device)
             else:
-                Profile.objects.filter(user=self.user).update(default_device_id=default_device)
+                self.update_profile(default_device_id=default_device)
 
         if delete is not None:
             Device.objects.filter(user=self.user, id=delete).delete()

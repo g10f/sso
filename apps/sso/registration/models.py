@@ -82,6 +82,10 @@ def send_set_password_email(user, request, token_generator=default_pwd_reset_tok
                             email_template_name='registration/email/set_password_email.txt',
                             subject_template_name='registration/email/set_password_subject.txt',
                             **kwargs):
+    if settings.SSO_KEYCLOAK_LOGIN:
+        from sso.keycloak.account import send_password_email
+        send_password_email(user, request)
+        return
     message, subject = get_set_password_email_message(user, request, token_generator, email_template_name,
                                                       subject_template_name)
     user.email_user(subject, message, from_email, **kwargs)

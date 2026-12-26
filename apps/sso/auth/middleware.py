@@ -1,7 +1,7 @@
 import logging
 
 from django.utils.deprecation import MiddlewareMixin
-from sso.auth import DEVICE_KEY
+from sso.auth import DEVICE_KEY, KEYCLOAK_2FA_KEY, SESSION_KEY
 from .models import Device
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,11 @@ class OTPMiddleware(MiddlewareMixin):
 
         if user.is_anonymous:
             return None
+
+        # The second factor was checked by Keycloak, there is no device in the SSO. With an access token the user can be
+        # somebody else than the user of the session.
+        is_session_user = request.session.get(SESSION_KEY) == user.uuid.hex
+        user.is_verified_by_keycloak = is_session_user and request.session.get(KEYCLOAK_2FA_KEY, False)
 
         device_id = request.session.get(DEVICE_KEY)
         try:

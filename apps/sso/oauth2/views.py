@@ -304,7 +304,8 @@ def should_show_login_form(request):
 
     user_has_device = user.device_set.filter(confirmed=True).exists()
     state = get_request_param(request, 'state')
-    if two_factor and not user_has_device:
+    # with the login at Keycloak the devices are there, and the login lets the user set one up
+    if two_factor and not user_has_device and not settings.SSO_KEYCLOAK_LOGIN:
         # TODO: catch error
         raise TwoFactorRequiredError(state=state)
     if two_factor and not user.is_verified:
@@ -614,6 +615,7 @@ def device(request):
         pending_code = DeviceCode.objects.filter(pk=device_code_obj.pk, status=DeviceCode.STATUS_PENDING)
         if 'approve' in request.POST:
             if pending_code.update(user=request.user, otp_device=getattr(request.user, 'otp_device', None),
+                                   is_verified_by_keycloak=getattr(request.user, 'is_verified_by_keycloak', False),
                                    status=DeviceCode.STATUS_APPROVED):
                 return render(request, 'oauth2/device.html', {'approved': True, 'client': device_code_obj.client})
             device_code_obj = None

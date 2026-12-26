@@ -1,5 +1,6 @@
 # Direct dependencies of the app. base.txt is generated from this file with all
 # transitive dependencies pinned: pip-compile requirements/base.in
+argon2-cffi
 celery
 cryptography
 django==5.2.20

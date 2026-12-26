@@ -3334,3 +3334,15 @@ msgstr "Benutzer"
 #: templates/include/global_navigation.html
 msgid "Toggle navigation"
 msgstr "Navigation ein-/ausblenden"
+
+#: sso/keycloak/templates/sso_keycloak/login_error.html
+msgid "The login could not be completed. Please try again."
+msgstr "Die Anmeldung konnte nicht abgeschlossen werden. Bitte versuche es erneut."
+
+#: sso/keycloak/account.py
+msgid "The mail to set a password could not be sent. The user can request one on the login page with \"Forgot password\"."
+msgstr "Die E-Mail zum Setzen des Passworts konnte nicht gesendet werden. Die Person kann sie auf der Anmeldeseite über \"Passwort vergessen\" anfordern."
+
+#: sso/accounts/admin.py
+msgid "Passwords are managed in Keycloak. Please change it in the admin console there."
+msgstr "Passwörter werden in Keycloak verwaltet. Bitte ändere es dort in der Administrationsoberfläche."

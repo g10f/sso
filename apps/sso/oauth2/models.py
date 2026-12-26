@@ -334,6 +334,9 @@ class AuthorizationCode(models.Model):
     client = models.ForeignKey(Client, on_delete=models.CASCADE, verbose_name=_('client'))
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name=_('user'))
     otp_device = models.ForeignKey(Device, null=True, on_delete=models.SET_NULL)
+    # with the login at Keycloak there is no device in the SSO. db_default: an older version that still runs during a deploy
+    # doesn't know the column.
+    is_verified_by_keycloak = models.BooleanField(default=False, db_default=False, editable=False)
     code = models.CharField(_('code'), max_length=100, unique=True)
     created_at = models.DateTimeField(_('created at'), auto_now_add=True)
     redirect_uri = models.CharField(_('redirect uri'), max_length=2047, blank=True)
@@ -392,6 +395,7 @@ class DeviceCode(models.Model):
                              null=True, blank=True)
     # the OTP device the user signed in with when confirming the code, for the acr claim (see AuthorizationCode)
     otp_device = models.ForeignKey(Device, null=True, blank=True, on_delete=models.SET_NULL)
+    is_verified_by_keycloak = models.BooleanField(default=False, db_default=False, editable=False)
     device_code = models.CharField(_('device code'), max_length=100, unique=True)
     user_code = models.CharField(_('user code'), max_length=16, unique=True)
     scopes = models.CharField(_('scopes'), max_length=2047, blank=True)

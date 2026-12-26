@@ -1,0 +1,861 @@
+"""
+The tests of KeycloakTests need a running Keycloak and are skipped without it:
+
+docker run -d --name keycloak-test -p 127.0.0.1:18080:8080 -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+  -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin quay.io/keycloak/keycloak:26.8.4 start-dev
+SSO_KEYCLOAK_TEST_URL=http://127.0.0.1:18080 KEYCLOAK_ADMIN=admin KEYCLOAK_ADMIN_PASSWORD=admin \
+  ./manage.py test sso.keycloak
+
+Every run creates its own realm and deletes it afterwards. The test with a mail also needs a Mailpit that Keycloak can
+reach, e.g. in the same docker network with the name mail: SSO_KEYCLOAK_TEST_SMTP=mail:1025
+SSO_KEYCLOAK_TEST_MAIL=http://127.0.0.1:18025
+"""
+import json
+import os
+import re
+import tempfile
+import time
+from base64 import b32encode
+from io import StringIO
+from unittest import skipUnless
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+from uuid import uuid4
+
+import jwt
+import pyotp
+import requests
+from pyquery import PyQuery
+
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import Argon2PasswordHasher, make_password
+from django.core import mail
+from django.core.management import CommandError, call_command
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
+from django.contrib.auth.tokens import default_token_generator
+from django.utils.crypto import get_random_string
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+from l10n.models import Country
+from sso.accounts.email import send_account_created_email
+from sso.accounts.models import Application, ApplicationRole, Role, RoleProfile
+from sso.accounts.models.user_data import Membership
+from sso.auth import SESSION_AUTH_DATE
+from sso.admin import sso_admin_site
+from sso.auth.middleware import OTPMiddleware
+from sso.auth.models import Profile, TOTPDevice
+from sso.auth.utils import random_hex
+from sso.keycloak import credentials, on_save, sync
+from sso.keycloak.account import security_page
+from sso.keycloak.client import KeycloakAdmin, KeycloakError, _send, endpoint, realm_url
+from sso.keycloak.management.commands.keycloak_setup import Command as SetupCommand
+from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_user
+from sso.oauth2.keys import clear_cache
+from sso.oauth2.models import Client
+from sso.oauth2.oidc_request_validator import OIDCRequestValidator
+from sso.organisations.models import AdminRegion, Association, Organisation, OrganisationCountry
+from sso.test.client import SSOClient
+
+TEST_URL = os.getenv('SSO_KEYCLOAK_TEST_URL')
+TEST_MAIL = os.getenv('SSO_KEYCLOAK_TEST_MAIL')
+PASSWORD = 'Pässwört-€1'
+HASHERS = ['django.contrib.auth.hashers.PBKDF2PasswordHasher', 'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+           'django.contrib.auth.hashers.Argon2PasswordHasher']
+
+
+class Browser(requests.Session):
+    """Like a browser on localhost: cookies with the Secure flag are also sent over http."""
+    def request(self, *args, **kwargs):
+        response = super().request(*args, **kwargs)
+        for cookie in self.cookies:
+            cookie.secure = False
+        return response
+
+
+class CredentialTests(SimpleTestCase):
+    def test_unusable_password(self):
+        self.assertIsNone(credentials.password_to_keycloak(make_password(None)))
+        self.assertIsNone(credentials.password_to_keycloak(''))
+
+    def test_unsupported_hash(self):
+        with self.assertRaises(ValueError):
+            credentials.password_to_keycloak('md5$salt$value')
+
+    def test_totp_round_trip(self):
+        device = TOTPDevice(key='00ff' * 10, digits=8, step=30)
+        values = credentials.totp_from_keycloak(credentials.totp_to_keycloak(device))
+        self.assertEqual(values, {'key': '00ff' * 10, 'digits': 8, 'step': 30})
+
+
+@override_settings(SSO_KEYCLOAK_LOGIN=True, SSO_KEYCLOAK_URL='https://idp.example.com', SSO_KEYCLOAK_REALM='test')
+class LoginRedirectTests(TestCase):
+    client_class = SSOClient
+
+    def setUp(self):
+        clear_cache()  # the signing key of the previous test was rolled back
+
+    def get_params(self, next_url, **params):
+        response = self.client.get(reverse('auth:login'), {'next': next_url, **params})
+        self.assertRedirects(response, response.url, fetch_redirect_response=False)
+        response = self.client.get(response.url)
+        self.assertTrue(response.url.startswith('https://idp.example.com/realms/test/protocol/openid-connect/auth?'))
+        return dict(parse_qsl(urlsplit(response.url).query))
+
+    def test_password_form_is_closed(self):
+        response = self.client.post(reverse('auth:login'), {'username': 'a', 'password': 'b'})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(reverse('keycloak:login')))
+
+    def test_request_of_the_client_reaches_keycloak(self):
+        self.assertNotIn('prompt', self.get_params('/'))
+        self.assertEqual(self.get_params('/oauth2/authorize/?prompt=login')['prompt'], 'login')
+        self.assertEqual(self.get_params('/oauth2/authorize/?max_age=60')['max_age'], '60')
+
+    def test_reauthentication(self):
+        user = get_user_model().objects.create_user('user', PASSWORD)
+        self.client.login(username=user.username, password=PASSWORD)
+        self.assertEqual(self.get_params('/')['prompt'], 'login')
+
+    def test_pages_for_passwords_are_closed(self):
+        user = get_user_model().objects.create_user('user', PASSWORD)
+        uid, token = urlsafe_base64_encode(force_bytes(user.pk)), default_token_generator.make_token(user)
+        login = reverse('keycloak:login')
+        for url, target in ((reverse('accounts:password_reset'), login),
+                            (reverse('accounts:password_reset_confirm', args=[uid, token]), login),
+                            (reverse('accounts:password_create_confirm', args=[uid, token]), login),
+                            (reverse('auth:token', args=[1, 'x']), login),
+                            (reverse('accounts:password_change'), security_page()),
+                            (reverse('auth:mfa-detail'), security_page()),
+                            (reverse('auth:totp_add_device'), security_page())):
+            for method in (self.client.get, self.client.post):
+                self.assertRedirects(method(url), target, fetch_redirect_response=False)
+        self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+
+    def test_password_in_the_admin_is_closed(self):
+        admin = get_user_model().objects.create_superuser('admin', PASSWORD)
+        user = get_user_model().objects.create_user('user', PASSWORD)
+        request = RequestFactory().post('/', {'password1': 'new-pässword', 'password2': 'new-pässword'})
+        request.user, request._messages = admin, Mock()
+        response = sso_admin_site._registry[get_user_model()].user_change_password(request, str(user.pk))
+        self.assertEqual(response.url, reverse('admin:accounts_user_change', args=[user.pk]))
+        request._messages.add.assert_called_once()
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+
+    def test_second_factor_belongs_to_the_user_of_the_session(self):
+        self.finish_login(amr=['otp'])
+        request = self.client.get(reverse('home')).wsgi_request
+        request.user = get_user_model().objects.create_user('other', PASSWORD)  # as with an access token
+        OTPMiddleware(Mock()).process_request(request)
+        self.assertFalse(request.user.is_verified)
+
+    def test_password_grant_is_closed(self):
+        get_user_model().objects.create_user('user', PASSWORD)
+        validator, request = OIDCRequestValidator(), Mock()
+        self.assertFalse(validator.validate_user('user', PASSWORD, None, request))
+        with self.settings(SSO_KEYCLOAK_LOGIN=False):
+            self.assertTrue(validator.validate_user('user', PASSWORD, None, request))
+
+    def finish_login(self, **claims):
+        url = self.client.get(reverse('keycloak:login'), {'next': '/'}).url
+        params = dict(parse_qsl(urlsplit(url).query))
+        user = get_user_model().objects.create_user('user', PASSWORD)
+        claims = {'sub': str(user.uuid), 'nonce': params['nonce'], 'auth_time': int(time.time()), **claims}
+        with patch('sso.keycloak.views.token_request', return_value={'id_token': ''}), \
+                patch('sso.keycloak.views.decode_id_token', return_value=claims):
+            response = self.client.get(reverse('keycloak:callback'), {'state': params['state'], 'code': 'x'})
+        return response, self.client.get(reverse('home')).wsgi_request.user
+
+    def test_callback(self):
+        response, user = self.finish_login()
+        self.assertEqual((response.status_code, user.username, user.is_verified), (302, 'user', False))
+
+    def test_callback_with_second_factor(self):
+        self.assertTrue(self.finish_login(amr=['otp'])[1].is_verified)
+
+    def test_callback_with_wrong_nonce(self):
+        response, user = self.finish_login(nonce='x')
+        self.assertEqual((response.status_code, user.is_anonymous), (400, True))
+
+    def test_callback_without_login(self):
+        response = self.client.get(reverse('keycloak:callback'), {'state': 'x', 'code': 'y'})
+        self.assertEqual(response.status_code, 400)
+        response = self.client.get(reverse('keycloak:callback'))
+        self.assertEqual(response.status_code, 400)
+
+    @override_settings(SSO_KEYCLOAK_LOGIN=False)
+    def test_disabled(self):
+        for name in ('login', 'callback', 'frontchannel-logout'):
+            self.assertEqual(self.client.get(reverse(f'keycloak:{name}')).status_code, 404)
+        self.assertEqual(self.client.get(reverse('auth:login')).status_code, 200)
+
+
+@override_settings(PASSWORD_HASHERS=HASHERS)
+class ImportCredentialsTests(TestCase):
+    """The way back. The export has the format of Keycloak 26.8."""
+
+    def import_file(self, user, created_date, credentials=(), **options):
+        hasher = Argon2PasswordHasher()
+        algorithm, variety, version, costs, salt, value = hasher.encode(PASSWORD, 'c2FsdHNhbHQ').split('$')
+        costs = dict(item.split('=') for item in costs.split(','))
+        password = {
+            'type': 'password', 'createdDate': created_date, 'secretData': json.dumps({'value': value, 'salt': salt}),
+            'credentialData': json.dumps({'algorithm': 'argon2', 'hashIterations': int(costs['t']), 'additionalParameters': {
+                'type': ['id'], 'version': ['1.3'], 'memory': [costs['m']], 'parallelism': [costs['p']]}})}
+        otp = {'type': 'otp', 'createdDate': created_date, 'secretData': json.dumps({'value': 'A' * 20}),
+               'credentialData': json.dumps({'subType': 'totp', 'algorithm': 'HmacSHA1', 'digits': 6, 'period': 30})}
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
+            json.dump({'users': [{'id': str(user.uuid), 'credentials': credentials or [password, otp]}]}, f)
+            f.flush()
+            call_command('keycloak_import_credentials', f.name, since='2030-01-01T00:00:00Z', stdout=StringIO(), **options)
+        user.refresh_from_db()
+
+    def test_import(self):
+        user = get_user_model().objects.create_user('user', 'old')
+        before, cutover = user.password, 1893456000000
+        self.import_file(user, cutover - 1, apply=True)
+        self.assertEqual(user.password, before)
+        self.import_file(user, cutover)
+        self.assertEqual(user.password, before)
+        self.assertFalse(TOTPDevice.objects.exists())
+
+        for _ in range(2):  # can be repeated
+            self.import_file(user, cutover, apply=True)
+        self.assertTrue(user.password.startswith('argon2$'))
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertTrue(user.password.startswith('pbkdf2_sha256$'))
+        self.assertEqual(TOTPDevice.objects.get().bin_key, b'A' * 20)
+        self.assertTrue(user.sso_auth_profile.is_otp_enabled)
+
+    def test_device_that_was_removed_in_keycloak(self):
+        user = get_user_model().objects.create_user('user', 'old')
+        TOTPDevice.objects.create(user=user, name='lost', confirmed=True, key=random_hex(20).decode())
+        Profile.objects.create(user=user, is_otp_enabled=True)
+        self.import_file(user, 1893456000000, apply=True)
+        self.assertEqual([d.bin_key for d in TOTPDevice.objects.all()], [b'A' * 20])
+
+    def test_device_that_was_replaced_by_a_security_key(self):
+        """The key can't be taken over. Without the old device there would be no second factor at all."""
+        user = get_user_model().objects.create_user('user', 'old')
+        TOTPDevice.objects.create(user=user, name='phone', confirmed=True, key=random_hex(20).decode())
+        Profile.objects.create(user=user, is_otp_enabled=True)
+        with self.assertRaises(CommandError):
+            self.import_file(user, 1893456000000, [{'type': 'webauthn', 'createdDate': 1893456000000}], apply=True, stderr=StringIO())
+        self.assertEqual(TOTPDevice.objects.count(), 1)
+        self.assertTrue(Profile.objects.get(user=user).is_otp_enabled)
+
+
+class OnSaveTests(TestCase):
+    """Without Keycloak: what is noticed, and that problems stay in the log"""
+
+    def setUp(self):
+        on_save.connect()
+        self.user = get_user_model().objects.create_user('user', PASSWORD)
+        on_save.forget_changes()
+
+    def get_changed_users(self):
+        pks = set(on_save.changes.pks[get_user_model()])
+        on_save.forget_changes()
+        return pks
+
+    def test_changes_that_are_noticed(self):
+        profile = RoleProfile.objects.create(name='p')
+        self.user.role_profiles.add(profile)
+        application_role = ApplicationRole.objects.create(application=Application.objects.create(title='a'),
+                                                          role=Role.objects.create(name='r'))
+        self.get_changed_users()
+        profile.application_roles.add(application_role)
+        self.assertEqual(self.get_changed_users(), {self.user.pk})
+        application_role.roleprofile_set.remove(profile)
+        self.assertEqual(self.get_changed_users(), {self.user.pk})
+        device = TOTPDevice.objects.create(user=self.user, name='x', key='00')
+        self.assertEqual(self.get_changed_users(), {self.user.pk})
+        device.delete()
+        self.assertEqual(self.get_changed_users(), {self.user.pk})
+        self.user.save(update_fields=['last_login'])
+        self.assertEqual(self.get_changed_users(), set())
+
+    def test_switched_off(self):
+        for is_enabled in (False, True):
+            with self.settings(SSO_KEYCLOAK_SYNC=is_enabled), patch('sso.keycloak.on_save.connect') as connect:
+                apps.get_app_config('sso_keycloak').ready()
+            self.assertEqual(connect.called, is_enabled)
+
+    @override_settings(SSO_KEYCLOAK_SYNC=True, SSO_KEYCLOAK_URL='http://127.0.0.1:1')
+    def test_not_reachable(self):
+        for name in 'abc':
+            get_user_model().objects.create_user(name, PASSWORD)
+        with self.assertLogs('sso.keycloak.on_save', 'ERROR') as logs:
+            on_save.sync_changes()
+        self.assertEqual(len(logs.records), 1)
+
+    @override_settings(SSO_KEYCLOAK_SYNC=True)
+    def test_broken_object_does_not_stop_the_others(self):
+        get_user_model().objects.create_user('b', PASSWORD)
+        self.user.save()
+        with patch('sso.keycloak.sync.sync_user', side_effect=[KeyError('x'), []]) as sync_user, \
+                self.assertLogs('sso.keycloak.on_save', 'ERROR'):
+            on_save.sync_changes()
+        self.assertEqual(sync_user.call_count, 2)
+
+
+@skipUnless(TEST_URL, 'SSO_KEYCLOAK_TEST_URL is not set')
+@override_settings(PASSWORD_HASHERS=HASHERS)
+class KeycloakTests(TestCase):
+    client_class = SSOClient
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(override_settings(
+            SSO_KEYCLOAK_LOGIN=True, SSO_KEYCLOAK_URL=TEST_URL, SSO_KEYCLOAK_REALM=f'test-{uuid4().hex[:8]}',
+            SSO_KEYCLOAK_CLIENT_SECRET=get_random_string(30)))
+        command = SetupCommand(stdout=open(os.devnull, 'w'))
+        cls.addClassCleanup(lambda: command.admin.realm('DELETE', ''))
+        call_command(command)
+        cls.admin = KeycloakAdmin()
+        if TEST_MAIL:
+            host, _, port = os.environ['SSO_KEYCLOAK_TEST_SMTP'].partition(':')
+            cls.admin.realm('PUT', '', json={'smtpServer': {'host': host, 'port': port, 'from': 'sso@example.com'}})
+
+    def setUp(self):
+        clear_cache()  # the signing key of the previous test was rolled back
+        self.browser = Browser()  # the browser at Keycloak, self.client is the browser at the SSO
+        self.user = self.create_user()
+
+    def create_user(self, hasher='default', **kwargs):
+        user = get_user_model().objects.create_user(f'User-{uuid4().hex[:8]}', None, first_name='Ä', **kwargs)
+        user.password = make_password(PASSWORD, hasher=hasher)
+        user.save()
+        user.create_primary_email(f'{user.username}@example.com', confirmed=True)
+        return get_user_model().objects.get(pk=user.pk)
+
+    def add_totp(self, user):
+        device = TOTPDevice.objects.create(user=user, name='phone', confirmed=True, key=random_hex(20).decode())
+        Profile.objects.create(user=user, is_otp_enabled=True)
+        return device
+
+    def sync(self, user):
+        return sync_user(self.admin, user, Lookup(self.admin))
+
+    # Steps of a browser
+
+    def open_login(self, next_url='/', **params):
+        """The answer of Keycloak to a login at the SSO: a page, or the redirect back"""
+        response = self.client.get(reverse('keycloak:login'), {'next': next_url, **params})
+        return self.browser.get(response.url, allow_redirects=False)
+
+    def submit(self, page, **data):
+        self.assertEqual(page.status_code, 200, page.text[:500])
+        action = PyQuery(page.text)('form').attr('action')
+        return self.browser.post(action, data=data, allow_redirects=False)
+
+    def submit_password(self, page, user, password=PASSWORD):
+        return self.submit(page, username=user.username, password=password)
+
+    def back_to_sso(self, response):
+        self.assertEqual(response.status_code, 302, PyQuery(response.text)('body').text()[:300])
+        url = urlsplit(response.headers['Location'])
+        self.assertEqual(url.path, reverse('keycloak:callback'))
+        return self.client.get(f'{url.path}?{url.query}')
+
+    @staticmethod
+    def token(device):
+        return pyotp.TOTP(b32encode(device.bin_key).decode()).now()
+
+    def assertLoggedIn(self, user, is_verified=False):
+        request = self.client.get(reverse('home')).wsgi_request
+        self.assertEqual(request.user, user)
+        self.assertEqual(request.user.is_verified, is_verified)
+
+    # Login
+
+    def test_login_with_imported_hashes(self):
+        for hasher in ('pbkdf2_sha256', 'pbkdf2_sha1'):
+            with self.subTest(hasher):
+                self.client, self.browser = SSOClient(), Browser()
+                user = self.create_user(hasher)
+                self.sync(user)
+                self.assertEqual(self.submit_password(self.open_login(), user, 'wrong').status_code, 200)
+                response = self.back_to_sso(self.submit_password(self.open_login('/privacy/'), user))
+                self.assertRedirects(response, '/privacy/', fetch_redirect_response=False)
+                self.assertLoggedIn(user)
+
+    def make_admin(self, user):
+        """get_user_model().is_mfa_required depends on it"""
+        get_user_model().objects.filter(pk=user.pk).update(is_staff=True)
+        return get_user_model().objects.get(pk=user.pk)
+
+    def set_up_totp(self, page):
+        while page.status_code == 302:
+            self.assertNotIn(reverse('keycloak:callback'), page.headers['Location'])
+            page = self.browser.get(page.headers['Location'], allow_redirects=False)
+        secret = PyQuery(page.text)('#totpSecret').attr('value')
+        code = pyotp.TOTP(b32encode(secret.encode()).decode()).now()
+        return self.submit(page, totp=code, totpSecret=secret, userLabel='phone')
+
+    def test_login_with_imported_totp(self):
+        device = self.add_totp(self.user)
+        self.sync(self.user)
+        page = self.submit_password(self.open_login(), self.user)
+        self.back_to_sso(self.submit(page, otp=self.token(device)))
+        self.assertLoggedIn(self.user, is_verified=True)
+
+        # another SSO session in the same browser: still verified, without a new question
+        self.client = SSOClient()
+        self.back_to_sso(self.open_login())
+        self.assertLoggedIn(self.user, is_verified=True)
+
+    def test_devices_with_the_same_name(self):
+        self.add_totp(self.user)
+        TOTPDevice.objects.create(user=self.user, name='phone', confirmed=True, key=random_hex(20).decode())
+        self.assertEqual(self.sync(self.user), ['user created with 3 credentials'])
+
+    def test_disabled_second_factor_is_not_imported(self):
+        self.add_totp(self.user)
+        Profile.objects.filter(user=self.user).update(is_otp_enabled=False)
+        user = get_user_model().objects.get(pk=self.user.pk)
+        self.assertEqual(self.sync(user), ['user created with 1 credentials'])
+        self.back_to_sso(self.submit_password(self.open_login(), user))
+        self.assertLoggedIn(user)
+
+    def test_second_factor_that_can_not_be_imported(self):
+        """A user with only a passkey in the SSO has to set up a new second factor."""
+        Profile.objects.create(user=self.user, is_otp_enabled=True)
+        self.assertIn('second factor is mandatory', self.sync(self.user))
+        self.back_to_sso(self.set_up_totp(self.submit_password(self.open_login(), self.user)))
+        self.assertLoggedIn(self.user, is_verified=True)
+
+    @override_settings(SSO_ADMIN_MFA_REQUIRED=True)
+    def test_passkey_is_the_second_factor_after_the_password(self):
+        """Somebody with the password must not get in, or be able to set up an own second factor."""
+        admin = self.make_admin(self.user)
+        self.sync(admin)
+        path = f'/users/{admin.uuid}'
+        passkey = {'credentialId': 'AAAA', 'aaguid': str(uuid4()), 'credentialPublicKey': 'AAAA', 'counter': 0,
+                   'attestationStatementFormat': 'none', 'transports': []}
+        self.admin.realm('PUT', path, json={**self.admin.get(path), 'credentials': [{
+            'type': 'webauthn-passwordless', 'userLabel': 'key', 'secretData': '{}', 'credentialData': json.dumps(passkey)}]})
+        page = self.submit_password(self.open_login(), admin)
+        while page.status_code == 302:
+            self.assertNotIn(reverse('keycloak:callback'), page.headers['Location'])
+            page = self.browser.get(page.headers['Location'], allow_redirects=False)
+        self.assertNotIn('totpSecret', page.text)
+        self.assertTrue(PyQuery(page.text)('form#webauth'))
+
+    def test_user_can_use_the_account_console(self):
+        self.sync(self.user)
+        roles = self.admin.get(f'/users/{self.user.uuid}/role-mappings/clients/'
+                               f"{self.admin.get('/clients', clientId='account')[0]['id']}/composite")
+        self.assertIn('manage-account', [role['name'] for role in roles])
+
+    @override_settings(SSO_ADMIN_MFA_REQUIRED=True)
+    def test_new_admin_has_to_set_up_a_second_factor(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        self.assertLoggedIn(self.user)
+
+        admin = self.make_admin(self.user)
+        self.assertEqual(self.sync(admin), ['second factor is mandatory'])
+        self.assertEqual(self.sync(admin), [])
+        # the old session at Keycloak has ended
+        self.client = SSOClient()
+        self.back_to_sso(self.set_up_totp(self.submit_password(self.open_login(), admin)))
+        self.assertLoggedIn(admin, is_verified=True)
+
+        get_user_model().objects.filter(pk=admin.pk).update(is_staff=False)
+        self.assertEqual(self.sync(get_user_model().objects.get(pk=admin.pk)), ['second factor is optional'])
+
+    @override_settings(SSO_ADMIN_MFA_REQUIRED=True)
+    def test_admin_that_was_not_synced(self):
+        """Keycloak doesn't know yet that the user needs a second factor. The login makes up for it."""
+        self.sync(self.user)
+        admin = self.make_admin(self.user)
+        response = self.back_to_sso(self.submit_password(self.open_login(), admin))
+        self.assertTrue(response.url.startswith(endpoint('auth')))
+        self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+        page = self.browser.get(response.url, allow_redirects=False)
+        self.back_to_sso(self.set_up_totp(self.submit_password(page, admin)))
+        self.assertLoggedIn(admin, is_verified=True)
+
+    def test_client_demands_second_factor(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        self.assertLoggedIn(self.user)
+        response = self.back_to_sso(self.submit_password(self.open_login(two_factor='1'), self.user))
+        page = self.browser.get(response.url, allow_redirects=False)
+        self.back_to_sso(self.set_up_totp(self.submit_password(page, self.user)))
+        self.assertLoggedIn(self.user, is_verified=True)
+        self.assertEqual(self.sync(self.user), ['second factor is optional'])
+
+    def test_second_factor_in_the_tokens_for_clients(self):
+        device = self.add_totp(self.user)
+        self.sync(self.user)
+        page = self.submit_password(self.open_login(), self.user)
+        self.back_to_sso(self.submit(page, otp=self.token(device)))
+        client = Client.objects.create(name='c', redirect_uris='http://localhost/cb', scopes='openid', type='web')
+        parameters = {'client_id': client.uuid.hex, 'redirect_uri': 'http://localhost/cb'}
+        response = self.client.get(reverse('oauth2:authorize'), {
+            **parameters, 'response_type': 'code', 'scope': 'openid', 'state': 's', 'nonce': 'n',
+            'claims': '{"id_token": {"acr": {"values": ["2"]}}}'})
+        code = parse_qs(urlsplit(response.url).query)['code'][0]
+        response = self.client.post(reverse('oauth2:token'), {
+            **parameters, 'grant_type': 'authorization_code', 'code': code, 'client_secret': client.client_secret})
+        for name in ('id_token', 'access_token'):
+            self.assertEqual(jwt.decode(response.json()[name], options={'verify_signature': False})['acr'], '2')
+
+    def test_removed_prompt_is_noticed(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        # somebody else at the open browser, some time later
+        with patch('sso.keycloak.views.time.time', return_value=time.time() + 300):
+            response = self.client.get(reverse('keycloak:login'), {'next': '/oauth2/authorize/?prompt=login'})
+        self.assertIn('prompt=login', response.url)
+        page = self.browser.get(response.url.replace('&prompt=login', ''), allow_redirects=False)
+        self.assertEqual(self.back_to_sso(page).status_code, 400)
+
+    def test_credentials_until_the_login_is_at_keycloak(self):
+        self.sync(self.user)
+        self.user.set_password('new')
+        self.user.save()
+        self.assertEqual(self.sync(self.user), [])  # the login is at Keycloak, the password there is valid
+
+        with self.settings(SSO_KEYCLOAK_LOGIN=False):
+            device = self.add_totp(self.user)
+            user = get_user_model().objects.get(pk=self.user.pk)
+            self.assertEqual(self.sync(user), ['2 credentials transferred'])
+            self.assertEqual(self.sync(user), [])
+        page = self.submit_password(self.open_login(), user, 'new')
+        self.back_to_sso(self.submit(page, otp=self.token(device)))
+        self.assertLoggedIn(user, is_verified=True)
+
+        # a deleted device is removed
+        device.delete()
+        with self.settings(SSO_KEYCLOAK_LOGIN=False):
+            user = get_user_model().objects.get(pk=self.user.pk)
+            self.assertIn('1 credentials transferred', self.sync(user))
+        self.assertEqual([c['type'] for c in self.admin.get(f'/users/{user.uuid}/credentials')], ['password'])
+
+    @skipUnless(TEST_MAIL, 'SSO_KEYCLOAK_TEST_MAIL is not set')
+    def test_new_user_sets_password(self):
+        request = self.client.get('/').wsgi_request
+        request.user = self.user
+        send_account_created_email(self.user, request)
+        self.assertEqual(len(mail.outbox), 0)
+        page = self.browser.get(self.get_link_from_mail())
+        link = PyQuery(page.text)('#kc-info-message a').attr('href')
+        if link:  # "click here to proceed"
+            page = self.browser.get(link)
+        self.submit(page, **{'password-new': 'set-by-user', 'password-confirm': 'set-by-user'})
+        self.browser = Browser()
+        self.back_to_sso(self.submit_password(self.open_login(), self.user, 'set-by-user'))
+        self.assertLoggedIn(self.user)
+
+    def get_link_from_mail(self):
+        messages = requests.get(f'{TEST_MAIL}/api/v1/search', params={'query': f'to:{self.user.primary_email()}'}).json()['messages']
+        text = requests.get(f"{TEST_MAIL}/api/v1/message/{messages[0]['ID']}").json()['Text']
+        return re.search(r'https?://\S+', text)[0]
+
+    @skipUnless(TEST_MAIL, 'SSO_KEYCLOAK_TEST_MAIL is not set')
+    def test_forgotten_password_does_not_replace_the_second_factor(self):
+        device = self.add_totp(self.user)
+        self.sync(self.user)
+        page = self.open_login()
+        link = next(PyQuery(a).attr('href') for a in PyQuery(page.text)('a') if 'reset-credentials' in PyQuery(a).attr('href'))
+        page = self.browser.get(requests.compat.urljoin(page.url, link))
+        self.submit(page, username=self.user.username)
+        page = self.browser.get(self.get_link_from_mail())
+        page = self.submit(page, **{'password-new': 'set-by-user', 'password-confirm': 'set-by-user'})
+        while page.status_code == 302:
+            self.assertNotIn(reverse('keycloak:callback'), page.headers['Location'])
+            page = self.browser.get(page.headers['Location'], allow_redirects=False)
+        self.assertNotIn('totpSecret', page.text)
+
+        page = self.submit_password(self.open_login(), self.user, 'set-by-user')
+        self.back_to_sso(self.submit(page, otp=self.token(device)))
+        self.assertLoggedIn(self.user, is_verified=True)
+
+    def test_mail_that_can_not_be_sent_is_reported(self):
+        request = self.client.get('/').wsgi_request
+        request.user = self.user
+        with self.assertLogs('sso.keycloak.account', 'ERROR'), override_settings(SSO_KEYCLOAK_URL='http://127.0.0.1:1'):
+            send_account_created_email(self.user, request)
+
+    def test_reauthentication(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        first = self.client.session[SESSION_AUTH_DATE]
+        time.sleep(2)
+
+        # another SSO session gets the age of the Keycloak session, not a new one
+        self.client = SSOClient()
+        self.back_to_sso(self.open_login())
+        self.assertEqual(self.client.session[SESSION_AUTH_DATE], first)
+        self.user.refresh_from_db()
+        self.assertEqual(int(self.user.last_login.timestamp()), first)
+
+        # a login while logged in asks for the password again
+        page = self.open_login()
+        self.back_to_sso(self.submit(page, username=self.user.username, password=PASSWORD))
+        self.assertGreaterEqual(self.client.session[SESSION_AUTH_DATE], first + 2)
+
+    def test_unknown_and_inactive_user(self):
+        self.sync(self.user)
+        get_user_model().objects.filter(pk=self.user.pk).update(is_active=False)
+        response = self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+
+    def test_code_is_bound_to_the_browser(self):
+        self.sync(self.user)
+        response = self.submit_password(self.open_login(), self.user)
+        self.client = SSOClient()
+        self.assertEqual(self.back_to_sso(response).status_code, 400)
+
+    # Logout
+
+    def test_logout_at_the_sso(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        self.assertEqual(self.open_login().status_code, 200)  # reauthentication
+        self.client.get(reverse('auth:logout'))
+        self.assertEqual(self.admin.get(f'/users/{self.user.uuid}/sessions'), [])
+        self.assertEqual(self.open_login().status_code, 200)
+
+    def test_logout_at_keycloak(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        url = reverse('keycloak:frontchannel-logout')
+        self.client.get(url, {'iss': realm_url(), 'sid': 'other'})
+        self.assertLoggedIn(self.user)
+        page = self.browser.get(endpoint('logout'))
+        self.assertEqual(page.status_code, 200)
+        form = PyQuery(page.text)('form')
+        data = {PyQuery(i).attr('name'): PyQuery(i).attr('value') for i in form('input') if PyQuery(i).attr('name')}
+        page = self.browser.post(requests.compat.urljoin(page.url, form.attr('action')), data=data)
+        iframe = urlsplit(PyQuery(page.text)('iframe').attr('src'))
+        self.assertEqual(iframe.path, url)
+        self.client.get(url, parse_qs(iframe.query))
+        self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+
+    # Sync
+
+    def test_sync_user(self):
+        application = Application.objects.create(title=uuid4().hex)
+        roles = [ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
+                 for _ in range(2)]
+        sync_application(self.admin, application)
+        self.assertEqual(sync_application(self.admin, application), [])
+
+        profile = RoleProfile.objects.create(name='profile')
+        profile.application_roles.add(roles[0])
+        self.user.role_profiles.add(profile)
+        self.assertEqual(self.sync(self.user), ['user created with 1 credentials', f'roles added: {roles[0].role.name}'])
+        self.assertEqual(self.admin.get(f'/users/{self.user.uuid}')['id'], str(self.user.uuid))
+        self.assertEqual(self.sync(self.user), [])
+
+        # a change of the profile reaches the user, although the user itself is not modified
+        profile.application_roles.set([roles[1]])
+        self.assertEqual(self.sync(self.user), [f'roles added: {roles[1].role.name}', f'roles removed: {roles[0].role.name}'])
+
+        # deleted in the SSO: gone in Keycloak and with it from the user
+        roles[1].delete()
+        self.assertEqual(sync_application(self.admin, application), [f'role {roles[1].role.name} removed'])
+        self.assertEqual(self.sync(self.user), [])
+
+    def test_changed_username(self):
+        self.sync(self.user)
+        self.user.username = f'New-{uuid4().hex[:8]}'
+        self.assertEqual(self.sync(self.user), ['user updated'])
+        self.assertEqual(self.sync(self.user), [])
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+
+    def test_deactivated_user_is_logged_out(self):
+        self.sync(self.user)
+        self.back_to_sso(self.submit_password(self.open_login(), self.user))
+        self.user.is_active = False
+        self.assertEqual(self.sync(self.user), ['user updated'])
+        self.assertFalse(self.admin.get(f'/users/{self.user.uuid}')['enabled'])
+        self.assertEqual(self.admin.get(f'/users/{self.user.uuid}/sessions'), [])
+
+    def test_missing_users_and_clients_are_disabled(self):
+        client = Client.objects.create(name='c', redirect_uris='http://localhost/cb')
+        sync_client(self.admin, client)
+        self.sync(self.user)
+        other = self.create_user()
+        self.sync(other)
+        client_id, user_id = client.uuid.hex, str(self.user.uuid)
+        client.delete()
+        self.user.delete()
+        # the realm also has the clients and users of the other tests, which do not exist any more
+        self.assertIn(f'client {client_id} disabled, it does not exist in the SSO', sync.disable_missing_clients(self.admin))
+        self.assertIn(f'user {user_id} disabled, it does not exist in the SSO', sync.disable_missing_users(self.admin))
+        self.assertFalse(self.admin.get('/clients', clientId=client_id)[0]['enabled'])
+        self.assertFalse(self.admin.get(f'/users/{user_id}')['enabled'])
+        self.assertTrue(self.admin.get(f'/users/{other.uuid}')['enabled'])
+        self.assertTrue(self.admin.get('/clients', clientId='sso')[0]['enabled'])
+
+    def test_centers(self):
+        association = Association.objects.create(name='a')
+        countries = [OrganisationCountry.objects.create(association=association, country=Country.objects.create(
+            name=name, printable_name=name, iso2_code=code, iso3_code=code, continent='EU')) for name, code in (('Aland', 'XA'), ('Bland', 'XB'))]
+        region = AdminRegion.objects.create(name='North', organisation_country=countries[0], slug='north')
+        in_region = Organisation.objects.create(name='In / region', association=association, organisation_country=countries[0], admin_region=region)
+        in_country = Organisation.objects.create(name='In country', association=association, organisation_country=countries[0])
+        foreign = self.admin.realm('POST', '/groups', json={'name': uuid4().hex}).headers['Location'].rsplit('/', 1)[1]
+
+        self.assertEqual(len(sync_groups(self.admin)), 5)
+        self.assertEqual(sync_groups(self.admin), [])
+
+        Membership.objects.create(user=self.user, organisation=in_region, primary=True)
+        self.assertIn('center added: In / region', self.sync(self.user))
+        self.admin.realm('PUT', f'/users/{self.user.uuid}/groups/{foreign}')
+        self.assertEqual(self.sync(self.user), [])
+
+        # moving and renaming keeps the group and its members
+        pk = Lookup(self.admin).groups[in_region.uuid.hex]['id']
+        AdminRegion.objects.filter(pk=region.pk).update(organisation_country=countries[1])
+        Organisation.objects.filter(pk=in_region.pk).update(name='New name')
+        self.assertEqual(sorted(sync_groups(self.admin)), ['group In / region renamed to New name', 'group North moved'])
+        group = Lookup(self.admin).groups[in_region.uuid.hex]
+        self.assertEqual((group['id'], group['name']), (pk, 'New name'))
+        self.assertEqual(self.sync(self.user), [])
+
+        Membership.objects.filter(user=self.user).update(organisation=in_country)
+        self.assertEqual(self.sync(self.user), ['center added: In country', 'center removed: New name'])
+        # the region is gone, its center is moved and not deleted with it
+        AdminRegion.objects.filter(pk=region.pk).update(is_active=False)
+        self.assertEqual(sorted(sync_groups(self.admin)), ['group New name moved', 'group North removed'])
+        self.assertEqual(Lookup(self.admin).groups[in_region.uuid.hex]['id'], pk)
+        ids = {g['id'] for g in self.admin.get(f'/users/{self.user.uuid}/groups')}
+        self.assertIn(foreign, ids)
+
+        Organisation.objects.all().delete()
+        with self.assertRaises(KeycloakError):
+            sync_groups(self.admin, max_removed=1)
+        sync_groups(self.admin, max_removed=2)
+
+    @override_settings(SSO_KEYCLOAK_SYNC=True)
+    def test_changes_are_synced_after_the_request(self):
+        on_save.connect()
+        application = Application.objects.create(title=uuid4().hex)
+        application_role = ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
+        client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb')
+        self.user.application_roles.add(application_role)
+        on_save.sync_changes()
+        self.assertEqual(self.admin.get('/clients', clientId=client.uuid.hex)[0]['name'], 'c')
+        self.assertEqual(self.sync(self.user), [])
+
+        client.name = 'new'
+        client.save()
+        self.client.get(reverse('home'))  # request_started forgets, what was changed outside of a request
+        self.assertEqual(self.admin.get('/clients', clientId=client.uuid.hex)[0]['name'], 'c')
+
+        application.is_active = False
+        application.save()
+        client.save()
+        on_save.sync_changes()
+        self.assertFalse(self.admin.get('/clients', clientId=client.uuid.hex)[0]['enabled'])
+
+        with self.settings(SSO_KEYCLOAK_URL='http://127.0.0.1:1'), self.assertLogs('sso.keycloak.on_save', 'ERROR'):
+            client.save()
+            on_save.sync_changes()
+
+    def test_sync_does_not_reset_the_password(self):
+        self.sync(self.user)
+        before = self.admin.get(f'/users/{self.user.uuid}/credentials')
+        self.user.last_name = 'New'
+        self.assertEqual(self.sync(self.user), ['user updated'])
+        self.assertEqual(self.admin.get(f'/users/{self.user.uuid}/credentials'), before)
+
+    def test_sync_leaves_foreign_users(self):
+        self.admin.realm('POST', '/partialImport', json={'ifResourceExists': 'FAIL', 'users': [
+            {'id': str(self.user.uuid), 'username': 'foreign', 'enabled': True}]})
+        with self.assertRaises(KeycloakError):
+            self.sync(self.user)
+
+    def test_sync_command(self):
+        application = Application.objects.create(title=uuid4().hex)
+        ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
+        out = StringIO()
+        call_command('keycloak_sync', username=[self.user.username], stdout=out)
+        self.assertIn('user created with 1 credentials', out.getvalue())
+        out = StringIO()
+        call_command('keycloak_sync', username=[self.user.username], stdout=out)
+        self.assertNotIn("'changed': 1", out.getvalue().replace("'unchanged'", ''))
+
+    def test_client_gets_roles_and_id(self):
+        """A migrated client: roles as a list, sub is the UUID of the SSO with dashes."""
+        application = Application.objects.create(title=uuid4().hex)
+        client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb')
+        application_role = ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
+        # the role is on the application, a second client gets it as well
+        sync_application(self.admin, application)
+        sync_client(self.admin, Client.objects.create(name='other', application=application, redirect_uris='http://localhost/other'))
+        sync_client(self.admin, client)
+        self.assertEqual(sync_client(self.admin, client), [])
+        self.user.application_roles.add(application_role)
+        self.sync(self.user)
+
+        params = {'client_id': client.uuid.hex, 'response_type': 'code', 'scope': 'openid', 'redirect_uri': 'http://localhost/cb'}
+        page = self.browser.get(f"{endpoint('auth')}?{urlencode(params)}")
+        response = self.submit_password(page, self.user)
+        code = parse_qs(urlsplit(response.headers['Location']).query)['code'][0]
+        tokens = _send('POST', endpoint('token'), data={
+            'grant_type': 'authorization_code', 'code': code, 'redirect_uri': 'http://localhost/cb',
+            'client_id': client.uuid.hex, 'client_secret': client.client_secret}).json()
+        claims = jwt.decode(tokens['id_token'], options={'verify_signature': False})
+        self.assertEqual(claims['roles'], [application_role.role.name])
+        self.assertEqual(claims['sub'], str(self.user.uuid))
+
+    def test_client_settings(self):
+        application = Application.objects.create(title=uuid4().hex)
+        sync_application(self.admin, application)
+        client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb http://localhost/cb',
+                                       scopes='openid profile picture offline_access')
+        sync_client(self.admin, client)
+        path = f"/clients/{self.admin.get('/clients', clientId=client.uuid.hex)[0]['id']}"
+
+        def scopes(kind):
+            return {scope['name'] for scope in self.admin.get(f'{path}/{kind}-client-scopes')}
+
+        self.assertEqual(scopes('default'), {'basic', 'acr'})
+        self.assertEqual(scopes('optional'), {'profile', 'offline_access'})
+
+        # a new notation of the client id and other settings don't create a second client
+        client.client_id_format, client.scopes, client.type = 'dashed', 'openid email', 'native'
+        self.assertEqual(sync_client(self.admin, client), ['client updated', 'optional scopes: email'])
+        self.assertEqual(sync_client(self.admin, client), [])
+        self.assertEqual(self.admin.get(path)['clientId'], str(client.uuid))
+        self.assertTrue(self.admin.get(path)['publicClient'])
+        client.application = None
+        self.assertEqual(sync_client(self.admin, client), ['claim roles updated'])
+
+        client.post_logout_redirect_uris = 'http://localhost/ http://localhost/#/login'
+        self.assertEqual(sync_client(self.admin, client), [
+            'client updated', 'post logout redirect uris with # left out, Keycloak does not support them'])
+        self.assertEqual(sync_client(self.admin, client), [])
+        self.assertEqual(self.admin.get(path)['attributes']['post.logout.redirect.uris'], 'http://localhost/')
+
+        client.post_logout_redirect_uris = 'https://*'
+        with self.assertRaises(ValueError):
+            sync_client(self.admin, client)
+
+        client.post_logout_redirect_uris, client.type = '', 'trusted'
+        with self.assertRaises(ValueError):
+            sync_client(self.admin, client)
+
+    def test_service_client_gets_its_roles(self):
+        application = Application.objects.create(title=uuid4().hex)
+        application_role = ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
+        client = Client.objects.create(name='service', application=application, type='service')
+        client.ensure_service_user_exists()
+        client.user.application_roles.add(application_role)
+        sync_application(self.admin, application)
+        self.assertIn(f'roles added: {application_role.role.name}', sync_client(self.admin, client))
+        self.assertEqual(sync_client(self.admin, client), [])
+        token = _send('POST', endpoint('token'), data={'grant_type': 'client_credentials', 'client_id': client.uuid.hex,
+                                                       'client_secret': client.client_secret}).json()['access_token']
+        self.assertEqual(jwt.decode(token, options={'verify_signature': False})['roles'], [application_role.role.name])
