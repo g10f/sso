@@ -52,6 +52,16 @@ def reset_second_factor(user, request):
         return None
 
 
+def end_sessions(user):
+    """Returns False if the sessions at Keycloak could not be ended."""
+    try:
+        sync.end_sessions(KeycloakAdmin(), user)
+    except KeycloakError as e:
+        logger.error('The sessions of user %s at Keycloak could not be ended: %s', user.pk, e)
+        return False
+    return True
+
+
 def send_password_email(user, request):
     """For a new user: Keycloak sends the mail with the link to set the password."""
     try:

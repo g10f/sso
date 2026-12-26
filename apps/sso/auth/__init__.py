@@ -1,4 +1,5 @@
 import logging
+import math
 import uuid
 
 import time
@@ -18,6 +19,8 @@ HASH_SESSION_KEY = 'au_hash'
 # only set by a login at Keycloak: session id there, and whether a second factor was used
 KEYCLOAK_SID_KEY = 'kc_sid'
 KEYCLOAK_2FA_KEY = 'kc_2fa'
+# time when the session at Keycloak ends
+KEYCLOAK_EXPIRES_KEY = 'kc_exp'
 
 
 def _get_user_session_key(request):
@@ -83,11 +86,13 @@ def auth_login(request, user, backend=None):
     # values of a previous login must not survive a login without them
     request.session.pop(KEYCLOAK_SID_KEY, None)
     request.session.pop(KEYCLOAK_2FA_KEY, None)
+    request.session.pop(KEYCLOAK_EXPIRES_KEY, None)
     keycloak = getattr(user, '_auth_keycloak', None)
     if keycloak:
         request.session.pop(DEVICE_KEY, None)
         request.session[KEYCLOAK_SID_KEY] = keycloak['sid']
         request.session[KEYCLOAK_2FA_KEY] = keycloak['is_verified']
+        request.session[KEYCLOAK_EXPIRES_KEY] = keycloak['expires_at']
 
     request.session.set_expiry(expiry)
 
@@ -143,6 +148,9 @@ def get_session_auth_hash(user, client=None):
         return ""
     key_salt = HASH_SESSION_KEY
     data = user.password
+    # Without a change of the version the hash stays the same as before there was a version.
+    if user.session_version:
+        data += f'/{user.session_version}'
     # deactivate session when user was deactivated
     # TODO: write test
     if not user.is_active:
@@ -152,6 +160,19 @@ def get_session_auth_hash(user, client=None):
 
     auth_hash = salted_hmac(key_salt, data, algorithm='sha256').hexdigest()
     return auth_hash[:10]
+
+
+def is_keycloak_session_ended(session):
+    """
+    The session here must not outlast the one at Keycloak: Keycloak only reports the logout of sessions that it still knows.
+    """
+    session_id = session.get(KEYCLOAK_SID_KEY)
+    if not session_id:
+        return False
+    if session.get(KEYCLOAK_EXPIRES_KEY, math.inf) < time.time():
+        return True
+    from sso.keycloak.models import EndedSession
+    return EndedSession.objects.filter(session_id=session_id).exists()
 
 
 def update_session_auth_hash(request, user):
@@ -186,7 +207,7 @@ def get_user(request, client=None):
 
             # Verify the session
             session_hash_verified = verify_session_auth_hash(request.session, user, client)
-            if not session_hash_verified:
+            if not session_hash_verified or is_keycloak_session_ended(request.session):
                 request.session.flush()
                 user = None
 

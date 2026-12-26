@@ -9,26 +9,28 @@ from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import jwt
+import requests
 
 from django.conf import settings
-from django.contrib.auth import REDIRECT_FIELD_NAME, get_user_model, logout as auth_logout
+from django.contrib.auth import REDIRECT_FIELD_NAME, get_user_model
 from django.core import signing
 from django.core.exceptions import ObjectDoesNotExist
-from django.http import Http404, HttpResponse, QueryDict
+from django.http import Http404, HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils.crypto import constant_time_compare
 from django.utils.translation import get_language
 from django.views.decorators.cache import never_cache
-from django.views.decorators.clickjacking import xframe_options_exempt
-from django.views.decorators.http import require_GET
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
 
-from sso.auth import KEYCLOAK_SID_KEY, auth_login
+from sso.auth import auth_login
 from sso.auth.utils import get_safe_login_redirect_url
 from sso.auth.views import TWO_FACTOR_PARAM, get_success_url
-from sso.keycloak.client import KeycloakAdmin, KeycloakError, decode_id_token, endpoint, realm_url, token_request
-from sso.keycloak.sync import require_second_factor
+from sso.keycloak.client import KeycloakAdmin, KeycloakError, decode_id_token, decode_logout_token, endpoint, token_request
+from sso.keycloak.models import EndedSession
+from sso.keycloak.sync import check_password_date, require_second_factor
 from sso.utils.url import get_base_url
 
 logger = logging.getLogger(__name__)
@@ -163,9 +165,19 @@ def _finish_login(request, state, login_data):
             return _error(request, f'second factor of user {user.pk} is missing', next_url)
         return _start_login(next_url, login_data['display'], login_data['two_factor'], reauthenticate=True, is_retry=True)
 
+    try:
+        check_password_date(KeycloakAdmin(), user)
+    except KeycloakError as e:  # no reason to refuse the login, the next one checks it again
+        logger.error('The date of the password of user %s could not be checked: %s', user.pk, e)
+
+    # Left over from a logout at the SSO that Keycloak has not carried out. The session is still active, as this login shows.
+    EndedSession.objects.filter(session_id=claims.get('sid'), revokes_tokens=False).delete()
+
     user.backend = settings.DEFAULT_AUTHENTICATION_BACKEND
     user._auth_time = auth_time
-    user._auth_keycloak = {'sid': claims.get('sid'), 'is_verified': is_verified}
+    # The refresh token is valid as long as the session. Not longer than the cookie, because EndedSession is not kept longer.
+    session_age = min(int(tokens.get('refresh_expires_in') or settings.SESSION_COOKIE_AGE), settings.SESSION_COOKIE_AGE)
+    user._auth_keycloak = {'sid': claims.get('sid'), 'is_verified': is_verified, 'expires_at': int(time.time()) + session_age}
     auth_login(request, user)
     # last_login becomes the auth_time of the tokens for the clients. auth_login sets it to now, which is wrong when
     # Keycloak answered from an older session.
@@ -179,24 +191,43 @@ def end_keycloak_session(session_id):
     Logout from the SSO also ends the session at Keycloak. With the admin API, because the end_session endpoint asks
     the user for a confirmation without an id_token_hint, and the id_token is too large for the session cookie.
     """
+    # Keycloak reports this logout to backchannel_logout. It must be known there already, because after a logout from the SSO
+    # the refresh tokens of the clients stay valid.
+    EndedSession.objects.get_or_create(session_id=session_id)
     try:
         KeycloakAdmin().realm('DELETE', f'/sessions/{session_id}')
     except KeycloakError as e:
         if e.status_code != 404:  # 404: the session has already ended
             logger.error('The Keycloak session could not be ended: %s', e)
+            # It is still active, so the user must be able to end it at Keycloak together with the refresh tokens. Without an
+            # answer in time Keycloak may still end it, and its report must not be mistaken for a logout there.
+            if not isinstance(e.__cause__, requests.ReadTimeout):
+                EndedSession.objects.filter(session_id=session_id, revokes_tokens=False).delete()
 
 
+@csrf_exempt
 @never_cache
-@require_GET
-@xframe_options_exempt
-def frontchannel_logout(request):
+@require_POST
+def backchannel_logout(request):
     """
-    Keycloak loads this page in an iframe when the user logs out there. There is no server-side session that a
-    back-channel logout could delete. Only works if both hosts are in the same site (SameSite=Lax).
+    Keycloak calls this page for every session that ends before its time: after a logout there, or if the user or an
+    administrator ends sessions on other devices. The clients in which the user has logged in with this session lose their
+    refresh tokens, as Keycloak does it with its own ones if the user signs out all devices. The message doesn't tell whether it
+    was that or a simple logout at Keycloak.
     """
     _check_enabled()
-    session_id = request.session.get(KEYCLOAK_SID_KEY)
-    if session_id and request.GET.get('iss') == realm_url() and \
-            constant_time_compare(request.GET.get('sid', ''), session_id):
-        auth_logout(request)
+    try:
+        claims = decode_logout_token(request.POST.get('logout_token', ''))
+        uuid = UUID(claims['sub'])
+    except jwt.PyJWKClientConnectionError as e:
+        # Keycloak doesn't send it again, so the sessions go on. Somebody has to know that.
+        logger.error('A logout at Keycloak could not be processed: %s', e)
+        return JsonResponse({'error': 'temporarily_unavailable'}, status=503)
+    except (jwt.PyJWTError, ValueError) as e:
+        logger.warning('Logout token of Keycloak rejected: %s', e)
+        return JsonResponse({'error': 'invalid_request'}, status=400)
+    user = get_user_model().objects.filter(uuid=uuid).first()
+    # If the session is already known, the logout was at the SSO, and the tokens stay valid.
+    EndedSession.objects.update_or_create(session_id=claims['sid'], defaults={'user': user},
+                                          create_defaults={'user': user, 'revokes_tokens': True})
     return HttpResponse('')

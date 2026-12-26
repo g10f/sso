@@ -16,6 +16,7 @@ TIMEOUT = (3, 10)  # seconds to connect and to wait for an answer
 ADMIN_SCOPE = 'kc-admin-api'
 # Scopes for the API of the SSO. In the realm each of them has a mapper that adds the SSO to the audience of the token.
 API_SCOPES = {'role', 'picture', 'users'}
+LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout'
 
 
 class KeycloakError(Exception):
@@ -90,6 +91,20 @@ def decode_id_token(id_token):
     key = _jwks_client(endpoint('certs')).get_signing_key_from_jwt(id_token).key
     return jwt.decode(id_token, key, algorithms=['RS256'], audience=settings.SSO_KEYCLOAK_CLIENT_ID,
                       issuer=realm_url(), leeway=10, options={'require': ['exp', 'iat', 'sub', 'nonce', 'auth_time']})
+
+
+def decode_logout_token(logout_token):
+    """
+    Sent by Keycloak when a session has ended (OpenID Connect Back-Channel Logout). Raises jwt.PyJWTError if the token is
+    invalid or the keys can't be fetched.
+    """
+    key = _jwks_client(endpoint('certs')).get_signing_key_from_jwt(logout_token).key
+    claims = jwt.decode(logout_token, key, algorithms=['RS256'], audience=settings.SSO_KEYCLOAK_CLIENT_ID,
+                        issuer=realm_url(), leeway=10, options={'require': ['exp', 'iat', 'sub', 'sid', 'events']})
+    # Other tokens are signed with the same key. The specification forbids the nonce, so that an ID token is not accepted.
+    if LOGOUT_EVENT not in claims['events'] or 'nonce' in claims:
+        raise jwt.InvalidTokenError('not a logout token')
+    return claims
 
 
 def decode_access_token(access_token):

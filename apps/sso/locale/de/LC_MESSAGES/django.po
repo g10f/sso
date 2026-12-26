@@ -3401,3 +3401,20 @@ msgstr "Client-ID der Anwendung für den Login über Keycloak."
 
 msgid "Client ID of the application when it logs in at Keycloak. Without a value the first sync proposes one. Do not change it any more when the application has moved to Keycloak."
 msgstr "Client-ID der Anwendung für den Login über Keycloak. Ohne Angabe schlägt der erste Abgleich eine vor. Nach dem Umzug der Anwendung zu Keycloak nicht mehr ändern."
+
+#, python-format
+msgid "Log out %(object)s on all devices?"
+msgstr "%(object)s auf allen Geräten abmelden?"
+
+msgid "End all sessions"
+msgstr "Alle Sitzungen beenden"
+
+msgid "All sessions of the user end, also in the applications, e.g. if somebody else has access to the account. The user can log in again with the current password."
+msgstr "Alle Sitzungen des Benutzers werden beendet, auch in den Anwendungen, z. B. wenn jemand anderes Zugriff auf das Konto hat. Der Benutzer kann sich mit dem aktuellen Passwort wieder anmelden."
+
+#, python-format
+msgid "%(user)s was logged out on all devices."
+msgstr "%(user)s wurde auf allen Geräten abgemeldet."
+
+msgid "The sessions at Keycloak could not be ended, so the user may still be logged in there. Please try again."
+msgstr "Die Sitzungen bei Keycloak konnten nicht beendet werden, der Benutzer ist dort eventuell noch angemeldet. Bitte versuche es noch einmal."

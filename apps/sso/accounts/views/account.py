@@ -11,7 +11,7 @@ from django.contrib.auth.decorators import permission_required, user_passes_test
 from django.core.exceptions import PermissionDenied, ObjectDoesNotExist
 from django.db.models.expressions import F
 from django.forms import inlineformset_factory
-from django.http import HttpResponseRedirect
+from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.shortcuts import render
 from django.urls import reverse, reverse_lazy
@@ -410,12 +410,40 @@ def reset_second_factor(request, uuid, template='accounts/application/reset_seco
     Profile.objects.filter(user=user).delete()
 
     if removed:
+        if settings.SSO_KEYCLOAK_LOGIN:
+            user.end_sessions()  # as at Keycloak: somebody may have the lost device and be logged in with it
         log_change(request, user, '"2fa reset"')
         messages.success(request, _('The 2-step verification of %(user)s was reset and all devices were deleted.') % {'user': user})
         if not send_2fa_reset_email(user, request):
             messages.warning(request, _('The user could not be informed by email. Please make sure that the user knows about it.'))
     else:
         messages.info(request, _('%(user)s has no 2-step verification.') % {'user': user})
+    return HttpResponseRedirect(url)
+
+
+@admin_login_required
+def end_sessions(request, uuid, template='accounts/application/end_sessions.html'):
+    """
+    E.g. if somebody else has access to the account. With the login at the SSO an administrator can set a new password
+    instead, which has the same effect.
+    """
+    if not settings.SSO_KEYCLOAK_LOGIN:
+        raise Http404()
+    from sso.keycloak import account as keycloak_account
+    user = get_object_or_404(get_user_model(), uuid=uuid)
+    if not request.user.can_reset_2fa(user):  # it needs the same rights
+        raise PermissionDenied
+    url = reverse('accounts:update_user', args=[user.uuid.hex])
+    if request.method != 'POST':
+        return render(request, template, {'object': user, 'cancel_url': url, 'title': _('End all sessions')})
+
+    user.end_sessions()  # also if Keycloak can't be reached
+    if keycloak_account.end_sessions(user):
+        log_change(request, user, '"sessions ended"')
+        messages.success(request, _('%(user)s was logged out on all devices.') % {'user': user})
+    else:
+        log_change(request, user, '"sessions ended, failed at Keycloak"')
+        messages.error(request, _('The sessions at Keycloak could not be ended, so the user may still be logged in there. Please try again.'))
     return HttpResponseRedirect(url)
 
 
@@ -519,6 +547,7 @@ def _update_standard_user(request, user, template='accounts/application/update_u
                'editable_created_by_users': accessible_created_by_users,
                # at Keycloak it is not known here whether the user has a device
                'can_reset_2fa': (settings.SSO_KEYCLOAK_LOGIN or user.device_set.exists()) and request.user.can_reset_2fa(user),
+               'can_end_sessions': settings.SSO_KEYCLOAK_LOGIN and request.user.can_reset_2fa(user),
                'logged_in': logged_in, 'is_validation_period_active': is_validation_period_active(user_organisation),
                'title': _('Change user')}
     return render(request, template, context)
@@ -576,6 +605,7 @@ def _update_center_account(request, user, template='accounts/application/update_
                'editable_created_by_users': accessible_created_by_users,
                # at Keycloak it is not known here whether the user has a device
                'can_reset_2fa': (settings.SSO_KEYCLOAK_LOGIN or user.device_set.exists()) and request.user.can_reset_2fa(user),
+               'can_end_sessions': settings.SSO_KEYCLOAK_LOGIN and request.user.can_reset_2fa(user),
                'logged_in': logged_in, 'title': _('Change user')}
     return render(request, template, context)
 

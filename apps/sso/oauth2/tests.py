@@ -1136,6 +1136,20 @@ class DeviceCodeGrantTests(OAuth2BaseTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['error'], 'invalid_grant')
 
+    def test_approval_is_not_valid_after_the_end_of_all_sessions(self):
+        user = get_user_model().objects.get(username='GunnarScherf')
+        for ends_before, status in ((True, 200), (False, 400)):  # only sessions that ended after the approval matter
+            with self.subTest(ends_before=ends_before):
+                data = self.device_authorization_request(scope='openid').json()
+                if ends_before:
+                    user.end_sessions()
+                self.client.login(username='GunnarScherf', password='gsf')
+                self.approve(data['user_code'])
+                self.logout()
+                if not ends_before:
+                    user.end_sessions()
+                self.assertEqual(self.poll_token(data['device_code']).status_code, status)
+
     def test_token_with_dashed_client_id(self):
         data = self.device_authorization_request().json()
         token_response = self.poll_token(data['device_code'], client_id=str(uuid.UUID(self._tv_client_id)))
@@ -1438,6 +1452,21 @@ class RefreshTokenRevocationTests(OAuth2BaseTestCase):
         self.assertEqual(response.json()['error'], 'invalid_grant')
         # the refused request did not use up the token
         self.assertEqual(RefreshToken.objects.get(token=token_data['refresh_token']).no_tokens_issued, 0)
+
+    def test_tokens_and_codes_are_refused_after_the_end_of_all_sessions(self):
+        token_data = self.get_refresh_token_data()
+        code = self.login_and_get_code(client_id=self._offline_client_id, scope='openid profile email offline_access')
+        code_data = {'grant_type': "authorization_code", 'redirect_uri': "http://localhost", 'client_secret': "geheim",
+                     'client_id': self._offline_client_id, 'code': code}
+        get_user_model().objects.get(username='GunnarScherf').end_sessions()
+        for data in (token_data, code_data):
+            with self.subTest(data['grant_type']):
+                response = self.token_request(data)
+                self.assertEqual((response.status_code, response.json()['error']), (400, 'invalid_grant'))
+        # the next login works as before
+        self.logout()
+        code_data['code'] = self.login_and_get_code(client_id=self._offline_client_id, scope='openid')
+        self.assertEqual(self.token_request(code_data).status_code, 200)
 
     def test_refresh_token_is_refused_after_a_client_secret_change(self):
         token_data = self.get_refresh_token_data()

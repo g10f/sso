@@ -9,7 +9,6 @@ from sso.utils.url import get_base_url
 
 SERVICE_ACCOUNT_ROLES = ['manage-users', 'manage-clients', 'manage-realm', 'view-users', 'view-clients', 'view-realm']
 FLOW = 'browser with second factor'
-SESSION_MAX_AGE = '36000'  # seconds, the default of Keycloak
 
 
 class Command(BaseCommand):
@@ -45,6 +44,9 @@ class Command(BaseCommand):
             'realm': settings.SSO_KEYCLOAK_REALM, 'enabled': True, 'loginWithEmailAllowed': True,
             'registrationAllowed': False, 'resetPasswordAllowed': True, 'editUsernameAllowed': True,
             'bruteForceProtected': True, 'permanentLockout': False,
+            # A session lasts as long as at the SSO. Without "remember me" its cookie is gone when the browser is closed.
+            'rememberMe': True, 'ssoSessionIdleTimeout': settings.SESSION_COOKIE_AGE,
+            'ssoSessionMaxLifespan': settings.SESSION_COOKIE_AGE,
             # all values: Keycloak uses 0 instead of its defaults for the missing ones of an incomplete policy
             'otpPolicyType': 'totp', 'otpPolicyAlgorithm': 'HmacSHA1', 'otpPolicyDigits': 6, 'otpPolicyPeriod': 30,
             'otpPolicyInitialCounter': 0, 'otpPolicyLookAheadWindow': settings.SSO_TOTP_TOLERANCE,
@@ -123,7 +125,7 @@ class Command(BaseCommand):
         self.admin.realm('POST', f'/authentication/flows/{parent}/executions/execution', json={'provider': provider})
         execution = self.set_requirement(parent, 'providerId', provider, requirement)
         if amr:
-            config.update({'default.reference.value': amr, 'default.reference.maxAge': SESSION_MAX_AGE})
+            config.update({'default.reference.value': amr, 'default.reference.maxAge': str(settings.SESSION_COOKIE_AGE)})
         if config:
             self.admin.realm('POST', f'/authentication/executions/{execution}/config', json={
                 'alias': f'{parent} {provider}', 'config': config})
@@ -140,10 +142,10 @@ class Command(BaseCommand):
             'clientId': settings.SSO_KEYCLOAK_CLIENT_ID, 'name': 'SSO', 'baseUrl': base_url, 'secret': settings.SSO_KEYCLOAK_CLIENT_SECRET,
             'publicClient': False, 'standardFlowEnabled': True, 'directAccessGrantsEnabled': False,
             'serviceAccountsEnabled': True, 'fullScopeAllowed': False, 'redirectUris': [base_url + reverse('keycloak:callback')],
-            'frontchannelLogout': True,
+            'frontchannelLogout': False,
             'attributes': {'pkce.code.challenge.method': 'S256',
-                           'frontchannel.logout.url': base_url + reverse('keycloak:frontchannel-logout'),
-                           'frontchannel.logout.session.required': 'true'},
+                           'backchannel.logout.url': base_url + reverse('keycloak:backchannel-logout'),
+                           'backchannel.logout.session.required': 'true'},
             'protocolMappers': [{
                 'name': 'amr', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-amr-mapper',
                 'config': {'id.token.claim': 'true', 'access.token.claim': 'false'}}]})

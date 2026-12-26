@@ -160,7 +160,7 @@ SELENIUM_HEADLESS=1 ./manage.py test
 | Command | Description |
 | --- | --- |
 | `rotate_signing_keys` | Create / rotate the OAuth2 signing keys |
-| `cleartokens` | Delete expired authorization codes, device codes and refresh tokens |
+| `cleartokens` | Delete expired authorization codes, device codes, refresh tokens and the list of ended Keycloak sessions |
 | `cleanupregistration` | Remove expired self-registration profiles |
 | `clean_access_requests` | Remove obsolete access requests |
 | `cleanup_users` | Clean up inactive / unconfirmed users |
@@ -263,9 +263,29 @@ the login happens at Keycloak. The realm needs a login flow that asks for the se
 `amr`, the realm role `second-factor-required`, a mail server and the reset of passwords enabled.
 The reset needs an own flow that demands a login afterwards, because Keycloak's flow logs in without the second factor.
 
+Sessions at the SSO and at Keycloak:
+
+| Event | Effect at the SSO |
+| --- | --- |
+| Logout at the SSO | The session ends, also at Keycloak. Clients with a refresh token (scope `offline_access`) stay logged in. |
+| Logout at Keycloak, or sessions ended there by the user ("sign out all devices") or an administrator | These sessions end at once, and the refresh tokens that clients of the SSO got in them are revoked. Access tokens are valid until they expire (`SSO_ACCESS_TOKEN_AGE`). |
+| Password changed at Keycloak | All sessions and tokens of the user end: at the next login at the SSO, or with the next `keycloak_sync` if other sessions were ended with the change. |
+| "Reset 2-step verification" or "End all sessions" in the user administration of the SSO | All sessions and tokens of the user end at once, also those at Keycloak. |
+
+For that the client of the SSO in Keycloak needs the back-channel logout URL `/keycloak/backchannel-logout/` with "session required", and
+Keycloak has to reach it. At a logout from the SSO Keycloak calls this page while the SSO is still waiting for Keycloak, so the SSO needs at
+least two workers (`WEB_CONCURRENCY`). A session of the SSO never lasts longer than the one at Keycloak, whose defaults are only 30
+minutes without use and 10 hours at most. Set "SSO session idle" and "SSO session max" of the realm to `SESSION_COOKIE_AGE`, and the
+maximum age of the authentication methods in the login flow as well. `cleartokens` deletes the list of the ended sessions.
+
+Keycloak only reports sessions that it still knows. "Sign out all devices" therefore doesn't reach refresh tokens whose session had
+already expired or was ended by a logout at the SSO, and neither those of the device flow, which belong to no session. A
+new password or "End all sessions" revokes all of them. Keycloak reports the end of a session only once: if the SSO is not reachable at that
+moment, its sessions and refresh tokens stay valid, and "End all sessions" helps here as well.
+
 | Command | Description |
 | --- | --- |
-| `keycloak_setup` | Creates a realm for tests. It shows which settings the SSO needs. |
+| `keycloak_setup` | Creates a realm for tests. Its source shows which settings the SSO needs. |
 | `keycloak_sync` | Syncs everything, only differences are written. Exits with an error if anything could not be synced. Stops before it would disable or remove more than 20 objects of a kind (`--max-removed`). |
 | `keycloak_import_credentials` | Way back: takes passwords and TOTP devices that were changed in Keycloak from a realm export. |
 
@@ -292,7 +312,7 @@ or `users`, only then the SSO is in the audience of the token. It needs the scop
 user in the SSO apply. The token of a service client stands for the service account of the client in the SSO. The realm needs a
 client scope with an audience mapper for each of the three, see `keycloak_setup`.
 
-Differences to the tokens of the SSO: after a change of the password a token of Keycloak is valid until it expires. And the API does
+Differences to the tokens of the SSO: after a change of the password or the end of the session a token of Keycloak is valid until it expires. And the API does
 not check the second factor, it relies on the login at Keycloak. Somebody who has just become an administrator can use the API without
 a second factor until the role `second-factor-required` is synced and the user has to log in again.
 

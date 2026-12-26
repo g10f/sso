@@ -14,6 +14,8 @@ class OAuth2Backend(SSOBackend):
                 if hasattr(token, 'otp_device'):
                     user.otp_device = token.otp_device
                     user.is_verified_by_keycloak = token.is_verified_by_keycloak
+                # from the code to the refresh token, and from there to the next one
+                user.keycloak_session_id = getattr(token, 'keycloak_session_id', '')
             except Exception as e:
                 logger.error(e)
             return user

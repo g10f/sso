@@ -347,6 +347,9 @@ class AuthorizationCode(models.Model):
     # with the login at Keycloak there is no device in the SSO. db_default: an older version that still runs during a deploy
     # doesn't know the column.
     is_verified_by_keycloak = models.BooleanField(default=False, db_default=False, editable=False)
+    keycloak_session_id = models.CharField(max_length=255, blank=True, default='', db_default='', editable=False)
+    # of the user at that time: if it has changed since then, the sessions of the user were ended and the code is not valid
+    session_version = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     code = models.CharField(_('code'), max_length=100, unique=True)
     created_at = models.DateTimeField(_('created at'), auto_now_add=True)
     redirect_uri = models.CharField(_('redirect uri'), max_length=2047, blank=True)
@@ -406,6 +409,7 @@ class DeviceCode(models.Model):
     # the OTP device the user signed in with when confirming the code, for the acr claim (see AuthorizationCode)
     otp_device = models.ForeignKey(Device, null=True, blank=True, on_delete=models.SET_NULL)
     is_verified_by_keycloak = models.BooleanField(default=False, db_default=False, editable=False)
+    session_version = models.PositiveIntegerField(default=0, db_default=0, editable=False)  # see AuthorizationCode
     device_code = models.CharField(_('device code'), max_length=100, unique=True)
     user_code = models.CharField(_('user code'), max_length=16, unique=True)
     scopes = models.CharField(_('scopes'), max_length=2047, blank=True)
@@ -451,6 +455,8 @@ class RefreshToken(models.Model):
                                         related_name='refresh_token')
     token = models.CharField(_('token'), max_length=2048, unique=True)
     # otp_device = models.ForeignKey(Device, null=True, on_delete=models.SET_NULL)
+    # The session in which the user has logged in to the client. The token is not valid any more if this session was ended at Keycloak.
+    keycloak_session_id = models.CharField(max_length=255, blank=True, default='', db_default='', editable=False)
     created_at = models.DateTimeField(_('created at'), auto_now_add=True)
     last_modified = models.DateTimeField(_('last modified'), auto_now=True)
     is_active = models.BooleanField(_('active'), default=True, db_index=True)

@@ -616,6 +616,7 @@ def device(request):
         if 'approve' in request.POST:
             if pending_code.update(user=request.user, otp_device=getattr(request.user, 'otp_device', None),
                                    is_verified_by_keycloak=getattr(request.user, 'is_verified_by_keycloak', False),
+                                   session_version=request.user.session_version,
                                    status=DeviceCode.STATUS_APPROVED):
                 return render(request, 'oauth2/device.html', {'approved': True, 'client': device_code_obj.client})
             device_code_obj = None

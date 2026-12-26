@@ -9,7 +9,7 @@ from jwt import InvalidTokenError
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
-from django.db.models import F
+from django.db.models import Exists, F, OuterRef
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from oauthlib.oauth2 import InvalidClientError
@@ -23,6 +23,7 @@ from .models import BearerToken, RefreshToken, AuthorizationCode, Client, Device
 from .oidc_token import get_idtoken_finalizer
 from ..api.response import same_origin
 from ..auth import verify_session_auth_hash
+from ..keycloak.models import EndedSession
 
 logger = logging.getLogger(__name__)
 
@@ -57,15 +58,25 @@ def set_client_credentials_from_auth_header(request):
         request.client_id, request.client_secret = credentials
 
 
+def _session_not_ended():
+    """
+    Checked when a code or token is used, and not only once when Keycloak reports the end of the session: a request that is just
+    being processed at this moment would still create a new token afterwards.
+    """
+    return ~Exists(EndedSession.objects.filter(session_id=OuterRef('keycloak_session_id'), revokes_tokens=True))
+
+
 def valid_authorization_codes():
     # authorization codes are short living, see also cleartokens command
     min_created_at = timezone.now() - timedelta(seconds=settings.SSO_AUTHORIZATION_CODE_AGE)
-    return AuthorizationCode.objects.filter(is_valid=True, created_at__gte=min_created_at)
+    # With the user in the same query: the token gets the hash of the version that was compared here.
+    return AuthorizationCode.objects.filter(_session_not_ended(), is_valid=True, created_at__gte=min_created_at,
+                                            session_version=F('user__session_version')).select_related('user')
 
 
 def valid_refresh_tokens():
     min_created_at = timezone.now() - timedelta(seconds=settings.SSO_REFRESH_TOKEN_AGE)
-    return RefreshToken.objects.filter(is_active=True, created_at__gte=min_created_at)
+    return RefreshToken.objects.filter(_session_not_ended(), is_active=True, created_at__gte=min_created_at)
 
 
 class OIDCRequestValidator(RequestValidator):
@@ -209,6 +220,8 @@ class OIDCRequestValidator(RequestValidator):
         authorization_code = AuthorizationCode(client=client, code=code['code'], user=request.user,
                                                otp_device=otp_device,
                                                is_verified_by_keycloak=getattr(request.user, 'is_verified_by_keycloak', False),
+                                               keycloak_session_id=getattr(request.user, 'keycloak_session_id', ''),
+                                               session_version=request.user.session_version,
                                                redirect_uri=request.redirect_uri, state=state,
                                                scopes=' '.join(request.scopes), code_challenge=code_challenge,
                                                code_challenge_method=code_challenge_method, nonce=nonce)
@@ -317,6 +330,7 @@ class OIDCRequestValidator(RequestValidator):
             if 'refresh_token' in token:
                 otp_device = getattr(request.user, 'otp_device', None)
                 RefreshToken.objects.create(token=token['refresh_token'],
+                                            keycloak_session_id=getattr(request.user, 'keycloak_session_id', ''),
                                             bearer_token=bearer_token)  # , otp_device=otp_device)
 
     def invalidate_authorization_code(self, client_id, code, request, *args, **kwargs):
@@ -365,6 +379,8 @@ class OIDCRequestValidator(RequestValidator):
         deleted = DeviceCode.objects.filter(pk=device_code_obj.pk, status=DeviceCode.STATUS_APPROVED).delete()[0]
         if not deleted:
             return None
+        if device_code_obj.session_version != device_code_obj.user.session_version:
+            return None  # all sessions of the user were ended after the approval
         if not device_code_obj.scopes:
             # oauthlib would fall back to the scope of the token request or the default scopes of the client,
             # which were not approved

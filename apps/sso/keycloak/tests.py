@@ -14,8 +14,11 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from base64 import b32encode
+from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO, StringIO
 from unittest import skipUnless
 from unittest.mock import Mock, patch
@@ -41,7 +44,8 @@ from django.forms import modelform_factory
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.contrib.auth.tokens import default_token_generator
-from django.utils.crypto import get_random_string
+from django.utils.crypto import get_random_string, salted_hmac
+from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from l10n.models import Country
@@ -49,24 +53,27 @@ from sso.accounts.email import send_account_created_email
 from sso.accounts.forms.application import ClientForm
 from sso.accounts.models import Application, ApplicationRole, Role, RoleProfile
 from sso.accounts.models.user_data import Membership
-from sso.auth import SESSION_AUTH_DATE
+from sso.auth import KEYCLOAK_EXPIRES_KEY, KEYCLOAK_SID_KEY, SESSION_AUTH_DATE, get_session_auth_hash
 from sso.admin import sso_admin_site
 from sso.auth.middleware import OTPMiddleware
 from sso.auth.models import Profile, TOTPDevice
 from sso.auth.utils import random_hex
 from sso.keycloak import credentials, naming, on_save, sync
 from sso.keycloak.account import security_page
-from sso.keycloak.client import KeycloakAdmin, KeycloakError, _JWKClient, _send, endpoint, realm_url
+from sso.keycloak.client import LOGOUT_EVENT, KeycloakAdmin, KeycloakError, _JWKClient, _send, endpoint, realm_url
 from sso.keycloak.management.commands.keycloak_setup import Command as SetupCommand
+from sso.keycloak.models import EndedSession
 from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_user
 from sso.oauth2.keys import clear_cache
-from sso.oauth2.models import Client
+from sso.oauth2.models import Client, RefreshToken
 from sso.oauth2.oidc_request_validator import OIDCRequestValidator
 from sso.organisations.models import AdminRegion, Association, Organisation, OrganisationCountry
 from sso.test.client import SSOClient
 
 TEST_URL = os.getenv('SSO_KEYCLOAK_TEST_URL')
 TEST_MAIL = os.getenv('SSO_KEYCLOAK_TEST_MAIL')
+# Address of this computer for Keycloak, for the logout messages. In a container it is the gateway of the docker network.
+TEST_HOST = os.getenv('SSO_KEYCLOAK_TEST_HOST', '127.0.0.1')
 PASSWORD = 'Pässwört-€1'
 HASHERS = ['django.contrib.auth.hashers.PBKDF2PasswordHasher', 'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
            'django.contrib.auth.hashers.Argon2PasswordHasher']
@@ -99,6 +106,7 @@ class CredentialTests(SimpleTestCase):
 @override_settings(SSO_KEYCLOAK_LOGIN=True, SSO_KEYCLOAK_URL='https://idp.example.com', SSO_KEYCLOAK_REALM='test')
 class LoginRedirectTests(TestCase):
     client_class = SSOClient
+    session_age = 1000
 
     def setUp(self):
         clear_cache()  # the signing key of the previous test was rolled back
@@ -176,6 +184,8 @@ class LoginRedirectTests(TestCase):
         self.assertIn('was reset', messages[0])
         self.assertFalse(TOTPDevice.objects.exists())
         self.assertFalse(Profile.objects.filter(user=user).exists())
+        user.refresh_from_db()
+        self.assertEqual(user.session_version, 1)  # sessions with the lost device have ended
         self.assertEqual([m.to for m in mail.outbox], [['lost@example.com']])
         self.assertIn(security_page(), mail.outbox[0].body)
         self.assertLogged(user, '"2fa reset"')
@@ -187,6 +197,8 @@ class LoginRedirectTests(TestCase):
         admin.assert_not_called()
         self.assertIn('was reset', messages[0])
         self.assertFalse(TOTPDevice.objects.exists())
+        user.refresh_from_db()
+        self.assertEqual(user.session_version, 0)
         self.assertIn(f"http://testserver{reverse('auth:mfa-detail')}", mail.outbox[0].body)
         self.assertLogged(user, '"2fa reset"')
         # without a device there is no button any more
@@ -270,14 +282,62 @@ class LoginRedirectTests(TestCase):
         params = dict(parse_qsl(urlsplit(url).query))
         user = get_user_model().objects.create_user('user', PASSWORD)
         claims = {'sub': str(user.uuid), 'nonce': params['nonce'], 'auth_time': int(time.time()), **claims}
-        with patch('sso.keycloak.views.token_request', return_value={'id_token': ''}), \
-                patch('sso.keycloak.views.decode_id_token', return_value=claims):
+        with patch('sso.keycloak.views.token_request', return_value={'id_token': '', 'refresh_expires_in': self.session_age}), \
+                patch('sso.keycloak.views.decode_id_token', return_value=claims), \
+                patch('sso.keycloak.views.KeycloakAdmin') as admin:
+            admin.return_value.get.return_value = [{'type': 'password', 'createdDate': 1}]
             response = self.client.get(reverse('keycloak:callback'), {'state': params['state'], 'code': 'x'})
         return response, self.client.get(reverse('home')).wsgi_request.user
 
     def test_callback(self):
         response, user = self.finish_login()
         self.assertEqual((response.status_code, user.username, user.is_verified), (302, 'user', False))
+
+    def test_session_ends_with_the_one_at_keycloak(self):
+        self.assertFalse(self.finish_login(sid='a')[1].is_anonymous)
+        self.assertAlmostEqual(self.client.session[KEYCLOAK_EXPIRES_KEY], time.time() + self.session_age, delta=5)
+        with patch('sso.auth.time.time', return_value=time.time() + self.session_age + 5):
+            self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+
+    def test_login_after_a_logout_that_keycloak_has_not_carried_out(self):
+        EndedSession.objects.create(session_id='a')
+        EndedSession.objects.create(session_id='b', revokes_tokens=True)
+        self.assertFalse(self.finish_login(sid='a')[1].is_anonymous)
+        self.assertEqual(EndedSession.objects.get().session_id, 'b')
+
+    def test_end_sessions(self):
+        """An administrator logs the user out everywhere."""
+        user = self.finish_login(sid='a')[1]
+        user_browser, self.client = self.client, SSOClient()
+        get_user_model().objects.create_superuser('admin', PASSWORD)
+        self.client.login(username='admin', password=PASSWORD)
+        url = reverse('accounts:end_sessions', args=[user.uuid.hex])
+        self.assertContains(self.client.get(reverse('accounts:update_user', args=[user.uuid.hex])), url)
+        self.assertContains(self.client.get(url), 'method="post"')
+        self.assertFalse(user_browser.get(reverse('home')).wsgi_request.user.is_anonymous)
+        with patch('sso.keycloak.sync.end_sessions') as end_sessions:
+            self.client.post(url)
+        end_sessions.assert_called_once()
+        self.assertTrue(user_browser.get(reverse('home')).wsgi_request.user.is_anonymous)
+        self.assertFalse(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+        self.assertLogged(user, '"sessions ended"')
+
+        # if Keycloak is not reachable, at least the sessions of the SSO end
+        with patch('sso.keycloak.sync.end_sessions', side_effect=KeycloakError('x')), self.assertLogs('sso.keycloak.account', 'ERROR'):
+            response = self.client.post(url, follow=True)
+        self.assertIn('try again', str(list(response.context['messages'])[0]))
+        user.refresh_from_db()
+        self.assertEqual(user.session_version, 2)
+
+        self.client.login(username='user', password=PASSWORD)
+        self.assertEqual(self.client.post(url).status_code, 403)
+        with self.settings(SSO_KEYCLOAK_LOGIN=False):
+            self.assertEqual(self.client.post(url).status_code, 404)
+
+    def test_hash_without_a_new_version(self):
+        """An update of the SSO must not log out everybody."""
+        user = get_user_model()(password='x')
+        self.assertEqual(get_session_auth_hash(user), salted_hmac('au_hash', 'x', algorithm='sha256').hexdigest()[:10])
 
     def test_callback_with_second_factor(self):
         self.assertTrue(self.finish_login(amr=['otp'])[1].is_verified)
@@ -294,8 +354,9 @@ class LoginRedirectTests(TestCase):
 
     @override_settings(SSO_KEYCLOAK_LOGIN=False)
     def test_disabled(self):
-        for name in ('login', 'callback', 'frontchannel-logout'):
+        for name in ('login', 'callback'):
             self.assertEqual(self.client.get(reverse(f'keycloak:{name}')).status_code, 404)
+        self.assertEqual(self.client.post(reverse('keycloak:backchannel-logout')).status_code, 404)
         self.assertEqual(self.client.get(reverse('auth:login')).status_code, 200)
 
 
@@ -587,6 +648,76 @@ class ApiTokenTests(TestCase):
         self.assertEqual(response.wsgi_request.user, self.sso_client.user)
 
 
+@override_settings(SSO_KEYCLOAK_URL='https://idp.example.com', SSO_KEYCLOAK_REALM='test', SSO_KEYCLOAK_LOGIN=True)
+class LogoutTokenTests(TestCase):
+    """Without Keycloak: signed with an own key"""
+    key = ApiTokenTests.key
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user('user')
+        jwks_client = Mock()
+        jwks_client.return_value.get_signing_key_from_jwt.return_value.key = self.key.public_key()
+        self.enterContext(patch('sso.keycloak.client._jwks_client', jwks_client))
+
+    def post(self, key=None, remove=(), **claims):
+        now = int(time.time())
+        claims = {'iss': realm_url(), 'aud': 'sso', 'sub': str(self.user.uuid), 'sid': 'a', 'iat': now, 'exp': now + 60,
+                  'events': {LOGOUT_EVENT: {}}, **claims}
+        for name in remove:
+            del claims[name]
+        token = jwt.encode(claims, key or self.key, algorithm='RS256')
+        return self.client.post(reverse('keycloak:backchannel-logout'), {'logout_token': token}).status_code
+
+    def test_accepted(self):
+        self.client.handler.enforce_csrf_checks = True
+        for _ in range(2):  # Keycloak may repeat it
+            self.assertEqual(self.post(), 200)
+        ended = EndedSession.objects.get()
+        self.assertEqual((ended.session_id, ended.user, ended.revokes_tokens), ('a', self.user, True))
+        self.assertEqual(self.post(sid='b', sub=str(uuid4())), 200)  # a user that was deleted in the SSO
+
+    def test_rejected(self):
+        now = int(time.time())
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        for claims in ({'key': other_key}, {'iss': 'https://evil.example.com'}, {'aud': 'shop-web'}, {'exp': now - 60}, {'nonce': 'x'},
+                       {'events': {}}, {'sub': 'x'}, {'remove': ['sid']}, {'remove': ['events']}, {'remove': ['exp']}):
+            with self.subTest(claims), self.assertLogs('sso.keycloak.views', 'WARNING'):
+                self.assertEqual(self.post(**claims), 400)
+        with self.assertLogs('sso.keycloak.views', 'WARNING'):
+            self.assertEqual(self.client.post(reverse('keycloak:backchannel-logout')).status_code, 400)
+        self.assertEqual(self.client.get(reverse('keycloak:backchannel-logout')).status_code, 405)
+        self.assertFalse(EndedSession.objects.exists())
+
+    def test_after_a_logout_at_the_sso(self):
+        EndedSession.objects.create(session_id='a')
+        self.assertEqual(self.post(), 200)
+        ended = EndedSession.objects.get()
+        self.assertEqual((ended.user, ended.revokes_tokens), (self.user, False))
+
+    def test_keys_not_available(self):
+        with patch('sso.keycloak.client._jwks_client', side_effect=jwt.PyJWKClientConnectionError('x')), \
+                self.assertLogs('sso.keycloak.views', 'ERROR'):
+            self.assertEqual(self.post(), 503)
+
+    def test_password_date_is_counted_once(self):
+        """The sync has read the user before the login with the new password."""
+        admin = Mock()
+        admin.get.return_value = [{'type': 'password', 'createdDate': 2}]
+        get_user_model().objects.filter(pk=self.user.pk).update(keycloak_password_date=1)
+        at_login, in_sync = (get_user_model().objects.get(pk=self.user.pk) for _ in range(2))
+        self.assertEqual(len(sync.check_password_date(admin, at_login)), 1)
+        self.assertEqual(at_login.session_version, 1)
+        self.assertEqual(sync.check_password_date(admin, in_sync), [])
+        self.assertEqual((in_sync.session_version, in_sync.keycloak_password_date), (1, 2))
+
+    def test_cleartokens(self):
+        for sid, age, revokes_tokens in (('old', 15, False), ('new', 13, False), ('old tokens', 92, True), ('new tokens', 90, True)):
+            EndedSession.objects.create(session_id=sid, revokes_tokens=revokes_tokens)
+            EndedSession.objects.filter(session_id=sid).update(created_at=timezone.now() - timedelta(days=age))
+        call_command('cleartokens')
+        self.assertEqual({session.session_id for session in EndedSession.objects.all()}, {'new', 'new tokens'})
+
+
 class KeysTests(SimpleTestCase):
     """Keycloak does not answer"""
 
@@ -670,6 +801,23 @@ class OnSaveTests(TestCase):
         self.assertEqual(sync_user.call_count, 2)
 
 
+class LogoutReceiver(ThreadingHTTPServer):
+    """Keycloak can't reach the test client, so the messages to the SSO are collected here."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.server.messages.append(self.rfile.read(int(self.headers['Content-Length'])).decode())
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    def __init__(self):
+        super().__init__((TEST_HOST, 0), self.Handler)
+        self.messages = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
 @skipUnless(TEST_URL, 'SSO_KEYCLOAK_TEST_URL is not set')
 @override_settings(PASSWORD_HASHERS=HASHERS)
 class KeycloakTests(TestCase):
@@ -685,12 +833,20 @@ class KeycloakTests(TestCase):
         cls.addClassCleanup(lambda: command.admin.realm('DELETE', ''))
         call_command(command)
         cls.admin = KeycloakAdmin()
+        cls.logouts = LogoutReceiver()
+        cls.addClassCleanup(cls.logouts.server_close)
+        cls.addClassCleanup(cls.logouts.shutdown)
+        client = cls.admin.get('/clients', clientId=settings.SSO_KEYCLOAK_CLIENT_ID)[0]
+        assert client['attributes']['backchannel.logout.url'].endswith(reverse('keycloak:backchannel-logout'))
+        client['attributes']['backchannel.logout.url'] = f'http://{TEST_HOST}:{cls.logouts.server_port}/'
+        cls.admin.realm('PUT', f"/clients/{client['id']}", json=client)
         if TEST_MAIL:
             host, _, port = os.environ['SSO_KEYCLOAK_TEST_SMTP'].partition(':')
             cls.admin.realm('PUT', '', json={'smtpServer': {'host': host, 'port': port, 'from': 'sso@example.com'}})
 
     def setUp(self):
         clear_cache()  # the signing key of the previous test was rolled back
+        self.logouts.messages.clear()
         self.browser = Browser()  # the browser at Keycloak, self.client is the browser at the SSO
         self.user = self.create_user()
 
@@ -1037,18 +1193,179 @@ class KeycloakTests(TestCase):
     def test_logout_at_keycloak(self):
         self.sync(self.user)
         self.back_to_sso(self.submit_password(self.open_login(), self.user))
-        url = reverse('keycloak:frontchannel-logout')
-        self.client.get(url, {'iss': realm_url(), 'sid': 'other'})
-        self.assertLoggedIn(self.user)
         page = self.browser.get(endpoint('logout'))
         self.assertEqual(page.status_code, 200)
         form = PyQuery(page.text)('form')
         data = {PyQuery(i).attr('name'): PyQuery(i).attr('value') for i in form('input') if PyQuery(i).attr('name')}
-        page = self.browser.post(requests.compat.urljoin(page.url, form.attr('action')), data=data)
-        iframe = urlsplit(PyQuery(page.text)('iframe').attr('src'))
-        self.assertEqual(iframe.path, url)
-        self.client.get(url, parse_qs(iframe.query))
+        self.assertLoggedIn(self.user)
+        self.browser.post(requests.compat.urljoin(page.url, form.attr('action')), data=data)
+        self.deliver_logouts(1)
         self.assertTrue(self.client.get(reverse('home')).wsgi_request.user.is_anonymous)
+
+    def deliver_logouts(self, number):
+        self.assertEqual(len(self.logouts.messages), number)
+        for message in self.logouts.messages:
+            response = SSOClient().post(reverse('keycloak:backchannel-logout'), message, content_type='application/x-www-form-urlencoded')
+            self.assertEqual(response.status_code, 200)
+        self.logouts.messages.clear()
+
+    def login_with_new_browser(self, password=PASSWORD):
+        self.client, self.browser = SSOClient(), Browser()
+        self.back_to_sso(self.submit_password(self.open_login(), self.user, password))
+        self.assertLoggedIn(self.user)
+        return self.client
+
+    def is_logged_in(self, client):
+        return not client.get(reverse('home')).wsgi_request.user.is_anonymous
+
+    def test_logout_of_another_device(self):
+        self.sync(self.user)
+        phone, laptop = self.login_with_new_browser(), self.login_with_new_browser()
+        self.admin.realm('DELETE', f'/sessions/{phone.session[KEYCLOAK_SID_KEY]}')
+        self.deliver_logouts(1)
+        self.assertEqual((self.is_logged_in(phone), self.is_logged_in(laptop)), (False, True))
+        tablet = self.login_with_new_browser()
+        sync.end_sessions(self.admin, self.user)
+        self.deliver_logouts(2)
+        self.assertEqual((self.is_logged_in(laptop), self.is_logged_in(tablet)), (False, False))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.session_version, 0)
+
+    def get_code(self, client, user_client):
+        response = user_client.get(reverse('oauth2:authorize'), {
+            'client_id': client.uuid.hex, 'redirect_uri': client.redirect_uris, 'response_type': 'code', 'scope': client.scopes,
+            'state': 's', 'nonce': 'n'})
+        return parse_qs(urlsplit(response.url).query)['code'][0]
+
+    @staticmethod
+    def request_token(client, **data):
+        return SSOClient().post(reverse('oauth2:token'), {
+            'client_id': client.uuid.hex, 'client_secret': client.client_secret, 'redirect_uri': client.redirect_uris, **data})
+
+    def test_refresh_tokens_of_the_clients(self):
+        app = Client.objects.create(name='c', redirect_uris='http://localhost/cb', scopes='openid offline_access', type='web')
+
+        def login_to_app(user_client):
+            response = self.request_token(app, grant_type='authorization_code', code=self.get_code(app, user_client))
+            return response.json()['refresh_token']
+
+        def refresh(token):
+            response = self.request_token(app, grant_type='refresh_token', refresh_token=token)
+            return response.json().get('refresh_token') if response.status_code == 200 else None
+
+        self.sync(self.user)
+        phone, laptop, tablet = (self.login_with_new_browser() for _ in range(3))
+        phone_token, laptop_token, tablet_token = (login_to_app(client) for client in (phone, laptop, tablet))
+        phone_token = refresh(phone_token)  # the new token belongs to the same session
+        self.assertEqual(RefreshToken.objects.get(token=phone_token).keycloak_session_id, phone.session[KEYCLOAK_SID_KEY])
+
+        # a logout at the SSO only ends the session, although Keycloak reports it as well
+        laptop.get(reverse('auth:logout'))
+        self.deliver_logouts(1)
+        laptop_token = refresh(laptop_token)
+        self.assertTrue(laptop_token)
+
+        # the user signs out all devices
+        unused_code = self.get_code(app, phone)
+        sync.end_sessions(self.admin, self.user)
+        messages = list(self.logouts.messages)
+        self.deliver_logouts(2)
+        self.assertIsNone(refresh(phone_token))
+        self.assertIsNone(refresh(tablet_token))
+        self.assertEqual(self.request_token(app, grant_type='authorization_code', code=unused_code).status_code, 400)
+        self.assertTrue(refresh(laptop_token))  # its session had ended before, Keycloak doesn't know it any more
+
+        # The session ends while a request is being processed. The token is still created, but it can't be used.
+        for grant_type in ('authorization_code', 'refresh_token'):
+            with self.subTest(grant_type):
+                user_client = self.login_with_new_browser()
+                data = {'code': self.get_code(app, user_client)} if grant_type == 'authorization_code' else \
+                    {'refresh_token': login_to_app(user_client)}
+                save_bearer_token = OIDCRequestValidator.save_bearer_token
+
+                def save(*args, **kwargs):
+                    sync.end_sessions(self.admin, self.user)
+                    self.deliver_logouts(1)
+                    return save_bearer_token(*args, **kwargs)
+
+                with patch.object(OIDCRequestValidator, 'save_bearer_token', save):
+                    response = self.request_token(app, grant_type=grant_type, **data)
+                self.assertEqual(response.status_code, 200)
+                self.assertIsNone(refresh(response.json()['refresh_token']))
+
+        # a repeated message has no effect on anything else
+        new = login_to_app(self.login_with_new_browser())
+        self.logouts.messages.extend(messages)
+        self.deliver_logouts(2)
+        self.assertTrue(refresh(new))
+
+    def test_logout_at_the_sso_without_keycloak(self):
+        """The session goes on at Keycloak, so that it can still be ended there together with the refresh tokens."""
+        self.sync(self.user)
+        def logout(cause):
+            client = self.login_with_new_browser()
+            with patch('sso.keycloak.client.KeycloakAdmin.realm') as realm, self.assertLogs('sso.keycloak.views', 'ERROR'):
+                realm.side_effect = KeycloakError('x')
+                realm.side_effect.__cause__ = cause
+                client.get(reverse('auth:logout'))
+            self.assertFalse(self.is_logged_in(client))
+
+        logout(requests.ConnectTimeout())
+        self.assertFalse(EndedSession.objects.exists())
+
+        # Maybe Keycloak still ends it and reports it. If not, the next login uses this session again.
+        logout(requests.ReadTimeout())
+        self.assertFalse(EndedSession.objects.get().revokes_tokens)
+        self.client = SSOClient()
+        self.back_to_sso(self.open_login())
+        self.assertLoggedIn(self.user)
+
+    def test_change_of_the_password(self):
+        def change_password(password):
+            self.admin.realm('PUT', f'/users/{self.user.uuid}/reset-password', json={'type': 'password', 'value': password, 'temporary': False})
+
+        self.sync(self.user)
+        phone, laptop = self.login_with_new_browser(), self.login_with_new_browser()
+        self.assertTrue(self.is_logged_in(phone))  # the login of the laptop has not changed anything
+
+        # noticed at the next login
+        change_password('new-pässword-1')
+        laptop = self.login_with_new_browser('new-pässword-1')
+        self.assertEqual((self.is_logged_in(phone), self.is_logged_in(laptop)), (False, True))
+
+        # noticed by the regular sync, because Keycloak has reported ended sessions of the user
+        phone = self.login_with_new_browser('new-pässword-1')
+        change_password('new-pässword-2')
+        self.assertNotIn(self.user, sync.users_with_ended_sessions())
+        self.admin.realm('DELETE', f'/sessions/{phone.session[KEYCLOAK_SID_KEY]}')
+        self.deliver_logouts(1)
+        self.assertTrue(self.is_logged_in(laptop))
+        user = sync.users_with_ended_sessions().get()
+        self.assertEqual(sync.check_password_date(self.admin, user), ['password changed, all sessions ended'])
+        self.assertEqual(sync.check_password_date(self.admin, user), [])
+        self.assertFalse(self.is_logged_in(laptop))
+
+    def test_change_of_the_password_before_the_first_login(self):
+        """The sessions from the time before the login was at Keycloak end as well."""
+        with self.settings(SSO_KEYCLOAK_LOGIN=False):
+            self.sync(self.user)
+            old = SSOClient()
+            self.assertTrue(old.login(username=self.user.username, password=PASSWORD))
+        self.assertTrue(self.is_logged_in(old))
+        self.admin.realm('PUT', f'/users/{self.user.uuid}/reset-password', json={'type': 'password', 'value': 'new-pässword', 'temporary': False})
+        self.login_with_new_browser('new-pässword')
+        self.assertFalse(self.is_logged_in(old))
+
+    def test_remember_me(self):
+        self.sync(self.user)
+        for data, is_kept in (({}, False), ({'rememberMe': 'on'}, True)):
+            with self.subTest(data):
+                self.client, self.browser = SSOClient(), Browser()
+                self.back_to_sso(self.submit(self.open_login(), username=self.user.username, password=PASSWORD, **data))
+                self.assertAlmostEqual(self.client.session[KEYCLOAK_EXPIRES_KEY], time.time() + settings.SESSION_COOKIE_AGE, delta=60)
+                self.client = SSOClient()
+                self.browser.cookies.clear_session_cookies()  # the browser is closed
+                self.assertEqual(self.open_login().status_code, 302 if is_kept else 200)
 
     # Sync
 

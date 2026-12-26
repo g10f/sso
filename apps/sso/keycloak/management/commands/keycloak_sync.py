@@ -2,6 +2,7 @@ import logging
 import time
 from collections import Counter
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from sso.accounts.models import Application
@@ -53,6 +54,9 @@ class Command(BaseCommand):
         for user in self.fresh(users, options['limit']):
             self.run(user.pk, sync.sync_user, admin, user, lookup)
         self.run('deleted users', sync.disable_missing_users, admin, max_removed)
+        if settings.SSO_KEYCLOAK_LOGIN:
+            for user in sync.users_with_ended_sessions():
+                self.run(user.pk, sync.check_password_date, admin, user)
 
     @staticmethod
     def fresh(queryset, limit=None):

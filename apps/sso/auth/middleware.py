@@ -1,7 +1,7 @@
 import logging
 
 from django.utils.deprecation import MiddlewareMixin
-from sso.auth import DEVICE_KEY, KEYCLOAK_2FA_KEY, SESSION_KEY
+from sso.auth import DEVICE_KEY, KEYCLOAK_2FA_KEY, KEYCLOAK_SID_KEY, SESSION_KEY
 from .models import Device
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ class OTPMiddleware(MiddlewareMixin):
         # somebody else than the user of the session.
         is_session_user = request.session.get(SESSION_KEY) == user.uuid.hex
         user.is_verified_by_keycloak = is_session_user and request.session.get(KEYCLOAK_2FA_KEY, False)
+        user.keycloak_session_id = request.session.get(KEYCLOAK_SID_KEY, '') if is_session_user else ''
 
         device_id = request.session.get(DEVICE_KEY)
         try:

@@ -7,17 +7,21 @@ don't carry the marker of the SSO are never changed. The functions return the li
 WARNING needs a look by somebody.
 """
 from collections import Counter, defaultdict
+from datetime import timedelta
 from functools import cached_property
 from urllib.parse import quote
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db.models import F
+from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from sso.accounts.models import Application, ApplicationRole
 from sso.accounts.models.application import get_applicationrole_ids
 from sso.keycloak import naming
 from sso.keycloak.client import API_SCOPES, KeycloakError, KeycloakNotReachable
 from sso.keycloak.credentials import password_to_keycloak, totp_to_keycloak
+from sso.keycloak.models import EndedSession
 from sso.oauth2.models import Client
 from sso.organisations.models import AdminRegion, Organisation, OrganisationCountry
 
@@ -36,6 +40,8 @@ CENTERS_GROUP = 'centers'
 # More users, clients or groups at once are not disabled or removed: that would rather be a mistake (e.g. the wrong
 # database) than a change. keycloak_sync --max-removed allows more.
 MAX_REMOVED = 20
+# keycloak_sync has to run at least this often to notice every change of a password
+PASSWORD_CHECK_PERIOD = timedelta(days=1)
 
 # Every client gets these scopes, the others only if it is allowed to use them in the SSO and asks for them.
 DEFAULT_SCOPES = {'basic', 'acr'}
@@ -587,6 +593,7 @@ def sync_user(admin, user, lookup):
         if result.get('added') != 1:
             raise KeycloakError(f'user {user_id} was not created: {result}')
         changes.append(f'user created with {len(credentials)} credentials')
+        check_password_date(admin, user, is_transferred=True)
     elif current.get('attributes', {}).get(USER_MARKER) != ['true']:
         raise KeycloakError(f'user {user_id} exists, but is not managed by the SSO')
     else:
@@ -600,6 +607,7 @@ def sync_user(admin, user, lookup):
         if not settings.SSO_KEYCLOAK_LOGIN and current['attributes'].get(CREDENTIALS_ATTRIBUTE) != [fingerprint]:
             _replace_credentials(admin, user_id, _merge(current, wanted), credentials, fingerprint)
             changes.append(f'{len(credentials)} credentials transferred')
+            check_password_date(admin, user, is_transferred=True)
 
     changes += _sync_roles(admin, user_id, user, lookup)
     changes += _sync_second_factor(admin, user_id, user, lookup)
@@ -619,6 +627,39 @@ def _replace_credentials(admin, user_id, representation, credentials, fingerprin
 
 def _end_sessions(admin, user_id):
     admin.realm('POST', f'/users/{user_id}/logout')
+
+
+def end_sessions(admin, user):
+    """At Keycloak, also those of the clients that log in there."""
+    _end_sessions(admin, user.uuid)
+
+
+def check_password_date(admin, user, is_transferred=False):
+    """
+    A change of the password at Keycloak ends all sessions and tokens of the user at the SSO, as a change at the SSO does.
+    With is_transferred the password comes from the SSO, so the date is only noted.
+    """
+    dates = [c['createdDate'] for c in admin.get(f'/users/{user.uuid}/credentials') if c['type'] == 'password' and c.get('createdDate')]
+    if not dates or dates[0] == user.keycloak_password_date:
+        return []
+    values, changes = {'keycloak_password_date': dates[0]}, []
+    if user.keycloak_password_date is not None and not is_transferred:
+        values['session_version'] = F('session_version') + 1
+        changes.append('password changed, all sessions ended')
+    # Only if nobody else has noticed the change in the meantime. Otherwise a sync that runs during the login with the new password
+    # would end this new session as well.
+    updated = get_user_model().objects.filter(pk=user.pk, keycloak_password_date=user.keycloak_password_date).update(**values)
+    user.refresh_from_db(fields=['keycloak_password_date', 'session_version'])
+    return changes if updated else []
+
+
+def users_with_ended_sessions():
+    """
+    Their password may have changed: Keycloak offers to end the other sessions together with the change, and reports them. The
+    report itself is too early for the check, because the new password may not be saved yet.
+    """
+    since = timezone.now() - PASSWORD_CHECK_PERIOD
+    return get_user_model().objects.filter(pk__in=EndedSession.objects.filter(created_at__gte=since).values('user'))
 
 
 def _sync_roles(admin, user_id, user, lookup):

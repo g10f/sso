@@ -115,6 +115,10 @@
           <a class="btn btn-danger" href="{% url 'accounts:delete_user' form.user.uuid.hex %}">{% translate 'Delete User' %}</a>
         {% endif %}
 
+        {% if can_end_sessions %}
+          <a class="btn btn-danger" href="{% url 'accounts:end_sessions' form.user.uuid.hex %}">{% translate "End all sessions" %}</a>
+        {% endif %}
+
         {% if can_reset_2fa %}
           <a class="btn btn-danger" href="{% url 'accounts:reset_second_factor' form.user.uuid.hex %}">{% translate "Reset 2-step verification" %}</a>
         {% endif %}

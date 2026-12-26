@@ -11,7 +11,7 @@ from django.contrib.auth.models import Permission, PermissionsMixin, AbstractBas
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.utils import IntegrityError
 from django.utils import timezone
 from django.utils.encoding import force_str
@@ -116,6 +116,11 @@ class User(AbstractBaseUser, PermissionsMixin):
     valid_until = models.DateTimeField(_('valid until'), blank=True, null=True)
     last_ip = models.GenericIPAddressField(_('last ip address'), blank=True, null=True)
     is_stored_permanently = models.BooleanField(_('store permanently'), help_text=_('Do not delete, even if inactive'), default=False)
+    # Part of the hash in all sessions and tokens of the user, see end_sessions. db_default: an older version that still runs
+    # during a deploy doesn't know the column.
+    session_version = models.PositiveIntegerField(default=0, db_default=0, editable=False)
+    # Date of the password in Keycloak in milliseconds, to notice a change of the password there
+    keycloak_password_date = models.BigIntegerField(null=True, editable=False)
 
     objects = UserManager()
 
@@ -711,6 +716,11 @@ class User(AbstractBaseUser, PermissionsMixin):
         if self.admin_regions.exists() or self.app_admin_regions.exists():
             return 1
         return 0
+
+    def end_sessions(self):
+        """All sessions, access tokens and refresh tokens of the user become invalid."""
+        User.objects.filter(pk=self.pk).update(session_version=F('session_version') + 1)
+        self.refresh_from_db(fields=['session_version'])
 
     def can_reset_2fa(self, user):
         """
