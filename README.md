@@ -314,10 +314,14 @@ What else the sync writes for the tokens of Keycloak:
 | --- | --- |
 | User | Attributes for the standard scopes `profile`, `address` and `phone`, with the same values as at the userinfo endpoint of the SSO: one address and one phone number, the primary one if there is one. Also `is_center`, `is_subscriber` and the attributes in `SSO_KEYCLOAK_USER_ATTRIBUTES`. |
 | Role profile | Realm role with the same name. It contains the roles of the applications (composite role). Users get this role, and directly only the roles that were given to them individually. A role that is still missing in the role profile in Keycloak is given directly until it is there. |
-| Center, region, country | Groups country > region (if there is one) > center, the countries at the top level, with the attributes `center_uuid`, `region_uuid` and `country_code` (ISO code). A user in the group of a center also gets the values of the groups above it. Other groups are not touched. |
+| Center, region, country | Groups country > region (if there is one) > center, the countries at the top level, with the attributes `center_uuid`, `region_uuid` and `country_code` (ISO code). The ID of a group is the UUID in the SSO. A user in the group of a center also gets the values of the groups above it. Other groups are not touched. |
+| Service client that may read users (scope `users`, permission `read_user`) | Default scope `scim` and the role `query-users`. With `access_all_users` also the role `view-users`, otherwise a fine-grained permission for the groups of the centers its account manages. So it can read the same users with the SCIM API of Keycloak as with the API of the SSO. The only difference: superusers are included if they are in one of these centers. |
 | Application | Address, order and "global navigation" at the client with the roles: base URL, `sso.order`, `sso.navigation`. A mapper can build a menu of the applications from it. |
 
-Every client gets the client scope `membership`, the realm must have it before the sync runs. Its mappers turn these attributes into
+The realm needs the SCIM API and the fine-grained admin permissions switched on, and the service account of the SSO the role
+`realm-admin`: only a realm administrator can give other accounts a role for the APIs of Keycloak.
+
+Every client gets the client scope `membership` and service clients that read users get `scim`, the realm must have both before the sync runs. Its mappers turn these attributes into
 claims like `center`, `region` and `country`, see `keycloak_setup`.
 
 As soon as `SSO_KEYCLOAK_URL` is set, the API of the SSO (`/api/`) also accepts access tokens of Keycloak. The client has to ask for at least one of the scopes `role`, `picture`

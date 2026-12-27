@@ -1,6 +1,6 @@
 """
 One-way sync SSO -> Keycloak: the clients of the applications with their roles, the role profiles as composite roles, the
-centers as groups, and the users with their profile data, roles and centers.
+centers as groups, the users with their profile data, roles and centers, and which service clients may read which users.
 
 Every function compares first and writes only differences, so it can be repeated at any time. Objects in Keycloak that
 don't carry the marker of the SSO are never changed. The functions return the list of changes; a change that starts with
@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from functools import cached_property
 from urllib.parse import quote, urljoin
+from uuid import UUID
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -59,6 +60,8 @@ MEMBERSHIP_SCOPE = 'membership'
 DEFAULT_SCOPES = {'basic', 'acr', MEMBERSHIP_SCOPE}
 # additionally for service clients: the claim client_id shows that the client got the token for itself, see tokens.py
 SERVICE_SCOPES = {'service_account'}
+# additionally for service clients that may read users: the SCIM API only accepts tokens with its address in the audience
+SCIM_SCOPE = 'scim'
 OPTIONAL_SCOPES = {'profile', 'email', 'address', 'phone', 'offline_access'} | API_SCOPES
 
 PAGE_SIZE = 500
@@ -84,10 +87,6 @@ def _pages(admin, path, **params):
         if len(page) < PAGE_SIZE:
             return
         first += PAGE_SIZE
-
-
-def _created_id(response):
-    return response.headers['Location'].rsplit('/', 1)[1]
 
 
 class Lookup:
@@ -127,6 +126,18 @@ class Lookup:
             self._profile_roles[uuid] = {(role['containerId'], role['name']): role for role in composites
                                          if role['clientRole'] and self.get_application(role['containerId'])}
         return self._profile_roles[uuid]
+
+    @cached_property
+    def realm_management(self):
+        """The client of Keycloak with the roles for its APIs: {'id': its id, 'roles': {name: role}}"""
+        client = self._admin.get('/clients', clientId='realm-management')[0]
+        return {'id': client['id'], 'roles': {role['name']: role for role in self._admin.get(f"/clients/{client['id']}/roles")}}
+
+    @cached_property
+    def permissions_path(self):
+        """Where the fine-grained permissions of the realm are, None if they are not enabled"""
+        client = self._admin.get('').get('adminPermissionsClient')
+        return f"/clients/{client['id']}/authz/resource-server" if client else None
 
     @cached_property
     def second_factor_role(self):
@@ -347,7 +358,11 @@ def _sync_scopes(admin, path, client):
     """(changes, scopes that don't exist in the realm)"""
     changes = []
     missing = []
-    default_scopes = DEFAULT_SCOPES | SERVICE_SCOPES if client.type == 'service' else DEFAULT_SCOPES
+    default_scopes = DEFAULT_SCOPES
+    if client.type == 'service':
+        default_scopes = default_scopes | SERVICE_SCOPES
+    if _may_read_users(client):
+        default_scopes = default_scopes | {SCIM_SCOPE}
     available = None
     for kind, wanted in (('default', default_scopes), ('optional', OPTIONAL_SCOPES & set(client.scopes.split()))):
         current = {scope['name']: scope['id'] for scope in admin.get(f'{path}/{kind}-client-scopes')}
@@ -378,6 +393,93 @@ def _sync_role_scope(admin, path, container):
 def _sync_service_account(admin, path, user, lookup):
     account = admin.get(f'{path}/service-account-user')
     return _sync_roles(admin, account['id'], user, lookup)
+
+
+# Service clients that read users: they may read the same users with the SCIM API of Keycloak as with the API of the SSO.
+
+READER_ROLES = {'query-users', 'view-users'}
+
+
+def _may_read_users(client):
+    return bool(client.type == 'service' and 'users' in client.scopes.split() and client.user and client.user.is_user_admin)
+
+
+def sync_user_reader(admin, client, lookup):
+    """The client and the groups of the centers have to be synced before."""
+    path = f'/clients/{client.uuid}'
+    if client.type != 'service' or _find_client(admin, client.uuid, CLIENT_MARKER) is None:
+        return []
+    roles, centers = set(), set()
+    if _may_read_users(client):
+        if client.user.is_global_user_admin:
+            roles = READER_ROLES
+        else:
+            # The role only allows to search. Which users are found is decided by the permission for the centers.
+            roles = {'query-users'}
+            centers = {uuid.hex for uuid in client.user.get_administrable_user_organisations().values_list('uuid', flat=True)}
+    account = admin.get(f'{path}/service-account-user')
+    return (_sync_reader_roles(admin, path, account, roles, lookup)
+            + _sync_reader_permission(admin, client, account, centers, lookup))
+
+
+def _sync_reader_roles(admin, path, account, wanted, lookup):
+    management = lookup.realm_management
+    changes = []
+    # The roles only get into the token if they are in the scope of the client as well.
+    for target in (f"{path}/scope-mappings/clients/{management['id']}", f"/users/{account['id']}/role-mappings/clients/{management['id']}"):
+        current = {role['name'] for role in admin.get(target)} & READER_ROLES
+        if current - wanted:
+            admin.realm('DELETE', target, json=[management['roles'][name] for name in sorted(current - wanted)])
+        if wanted - current:
+            admin.realm('POST', target, json=[management['roles'][name] for name in sorted(wanted - current)])
+        if current != wanted:
+            changes = [f"may read users: {' '.join(sorted(wanted)) or 'no'}"]
+    return changes
+
+
+def _sync_reader_permission(admin, client, account, centers, lookup):
+    """Allows the client to read the members of these centers"""
+    path = lookup.permissions_path
+    if path is None:
+        if centers:
+            return ['WARNING can not read the users of its centers, the fine-grained permissions of the realm are not enabled']
+        return []
+
+    def find(kind, name):
+        return next((found for found in admin.get(f'{path}/{kind}', name=name) if found['name'] == name), None)
+
+    policy_name, permission_name = f'sso client {client.uuid.hex}', f'sso centers of client {client.uuid.hex}'
+    groups = {lookup.groups[uuid]['id'] for uuid in centers if uuid in lookup.groups}
+    permission = find('permission/scope', permission_name)
+    if not groups:
+        if permission is None:
+            return []
+        admin.realm('DELETE', f"{path}/permission/scope/{permission['id']}")
+        policy = find('policy', policy_name)
+        if policy:
+            admin.realm('DELETE', f"{path}/policy/{policy['id']}")
+        return ['may not read the users of single centers any more']
+
+    changes = []
+    # Not a policy for the client: searches would not find anybody with it (Keycloak 26.8.4).
+    wanted_policy = {'name': policy_name, 'logic': 'POSITIVE', 'users': [account['id']]}
+    policy = find('policy', policy_name)
+    if policy is None:
+        admin.realm('POST', f'{path}/policy/user', json=wanted_policy)
+    elif admin.get(f"{path}/policy/user/{policy['id']}").get('users') != wanted_policy['users']:
+        # The client has a new service account, e.g. because its type was changed and changed back.
+        admin.realm('PUT', f"{path}/policy/user/{policy['id']}", json={**wanted_policy, 'id': policy['id']})
+        changes.append('permission for the centers moved to the new service account')
+
+    if permission and {resource['name'] for resource in admin.get(f"{path}/permission/scope/{permission['id']}/resources")} == groups:
+        return changes
+    wanted = {'name': permission_name, 'resourceType': 'Groups', 'scopes': ['view', 'view-members'], 'resources': sorted(groups),
+              'policies': [policy_name]}
+    if permission:
+        admin.realm('PUT', f"{path}/permission/scope/{permission['id']}", json={**wanted, 'id': permission['id']})
+    else:
+        admin.realm('POST', f'{path}/permission/scope', json=wanted)
+    return [*changes, f'may read the users of {len(groups)} centers']
 
 
 def _deleted_suffix(pk):
@@ -646,8 +748,11 @@ def _sync_group(admin, groups, uuid, name, parent, attributes):
     attributes = {GROUP_MARKER: [uuid], **attributes}
     representation = {'name': name, 'attributes': attributes}
     if group is None:
-        pk = _created_id(admin.realm('POST', _children_path(parent), json=representation))
-        groups[uuid] = {'id': pk, 'name': name, 'parent': parent, 'attributes': attributes}
+        group = groups[uuid] = _create_group(admin, uuid, attributes)
+        if parent:
+            _move_group(admin, group, group['name'], parent)
+        admin.realm('PUT', f"/groups/{group['id']}", json=representation)
+        group['name'] = name
         return [f'group {name} created']
     if group['name'] != name and group['parent'] != parent:
         # The new name may be taken below the old parent and the old name below the new parent.
@@ -667,6 +772,20 @@ def _sync_group(admin, groups, uuid, name, parent, attributes):
         changes.append(f'group {name} updated')
         group['attributes'] = attributes
     return changes
+
+
+def _create_group(admin, uuid, attributes):
+    """
+    The id is the UUID in the SSO. So applications that read users with the SCIM API know the center without another request. Only
+    the partial import keeps the id. It creates the group at the top level, where the name may be taken: it gets its name and
+    its parent afterwards, if that breaks off with the next sync.
+    """
+    pk = str(UUID(uuid))
+    result = admin.realm('POST', '/partialImport', json={'ifResourceExists': 'FAIL', 'groups': [
+        {'id': pk, 'name': uuid, 'path': f'/{uuid}', 'attributes': attributes}]}).json()
+    if result.get('added') != 1:
+        raise KeycloakError(f'group {pk} was not created: {result}')
+    return {'id': pk, 'name': uuid, 'parent': None, 'attributes': attributes}
 
 
 def _children_path(parent):
@@ -942,13 +1061,17 @@ def _sync_second_factor(admin, user_id, user, lookup):
     return []
 
 
+def _get_centers(admin, user_id):
+    """{uuid hex: group}. Groups without the marker don't belong to the SSO."""
+    return {_get_group_uuid(group): group for group in
+            _pages(admin, f'/users/{user_id}/groups', briefRepresentation='false') if _get_group_uuid(group)}
+
+
 def _sync_centers(admin, user_id, user, lookup):
     changes = []
     centers = Organisation.objects.filter(membership__user=user, **SYNCED_CENTERS)
     wanted = {center.uuid.hex: center.name for center in centers}
-    # Groups without the marker don't belong to the SSO.
-    current = {_get_group_uuid(group): group for group in
-               _pages(admin, f'/users/{user_id}/groups', briefRepresentation='false') if _get_group_uuid(group)}
+    current = _get_centers(admin, user_id)
     for uuid in sorted(wanted.keys() - current.keys()):
         if uuid not in lookup.groups:
             changes.append(f'WARNING center {wanted[uuid]} is missing in Keycloak')
@@ -992,18 +1115,28 @@ def send_password_email(admin, user):
                 params={'client_id': settings.SSO_KEYCLOAK_CLIENT_ID, 'lifespan': settings.PASSWORD_RESET_TIMEOUT})
 
 
+PERSONAL_FIELDS = ('email', 'firstName', 'lastName')
+
+
 def _has_profile_data(user):
-    return bool(user.get('attributes', {}).keys() - {USER_MARKER})
+    return bool(user.get('attributes', {}).keys() - {USER_MARKER} or any(user.get(field) for field in PERSONAL_FIELDS))
 
 
 def disable_user(admin, uuid):
-    """A user that was deleted in the SSO. The attributes with the personal data (address, phone number, ...) are deleted."""
+    """
+    A user that was deleted in the SSO. The personal data (name, email, address, phone number, ...) is deleted, and the user is
+    taken out of the centers. Otherwise the service clients that read users would still get them.
+    """
     current = admin.get_or_none(f'/users/{uuid}')
     if current is None or current.get('attributes', {}).get(USER_MARKER) != ['true']:
         return []
     if not current['enabled'] and not _has_profile_data(current):
         return []
-    admin.realm('PUT', f'/users/{uuid}', json={**current, 'enabled': False, 'attributes': {USER_MARKER: ['true']}})
+    # The centers first: if it breaks off, the personal data is still there and the next sync tries it again.
+    for group in _get_centers(admin, uuid).values():
+        admin.realm('DELETE', f"/users/{uuid}/groups/{group['id']}")
+    admin.realm('PUT', f'/users/{uuid}', json={
+        **current, **dict.fromkeys(PERSONAL_FIELDS, ''), 'enabled': False, 'attributes': {USER_MARKER: ['true']}})
     _end_sessions(admin, uuid)
     return [f'user {uuid} disabled and profile data deleted, it does not exist in the SSO']
 

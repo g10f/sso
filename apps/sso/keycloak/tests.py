@@ -63,7 +63,7 @@ from sso.keycloak.account import security_page
 from sso.keycloak.client import LOGOUT_EVENT, KeycloakAdmin, KeycloakError, _JWKClient, _send, endpoint, realm_url
 from sso.keycloak.management.commands.keycloak_setup import Command as SetupCommand
 from sso.keycloak.models import EndedSession
-from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_role_profiles, sync_user
+from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_role_profiles, sync_user, sync_user_reader
 from sso.oauth2.keys import clear_cache
 from sso.oauth2.models import Client, RefreshToken
 from sso.oauth2.oidc_request_validator import OIDCRequestValidator
@@ -1812,12 +1812,20 @@ class KeycloakTests(TestCase):
         client_id, client_pk, user_id = client.keycloak_client_id, client.uuid, str(self.user.uuid)
         UserPhoneNumber.objects.create(user=self.user, phone_type='home', phone='+49 1', primary=True)
         self.assertEqual(self.sync(self.user), ['user updated'])
+        center = Organisation.objects.create(name=uuid4().hex, association=Association.objects.create(name='a'))
+        Membership.objects.create(user=self.user, organisation=center)
+        sync_groups(self.admin, max_removed=100)
+        self.sync(self.user)
+        self.assertEqual(len(self.admin.get(f'/users/{user_id}/groups')), 1)
         client.delete()
         self.user.delete()
         # the realm also has the clients and users of the other tests, which do not exist any more
         self.assertIn(f'client {client_id} disabled, it does not exist in the SSO', sync.disable_missing_clients(self.admin))
         self.assertIn(user_id, ' '.join(sync.disable_missing_users(self.admin, max_removed=100)))
-        self.assertEqual(self.admin.get(f'/users/{user_id}')['attributes'], {'sso_managed': ['true']})
+        deleted = self.admin.get(f'/users/{user_id}')
+        self.assertEqual(deleted['attributes'], {'sso_managed': ['true']})
+        self.assertFalse(any(deleted.get(name) for name in ('email', 'firstName', 'lastName')))
+        self.assertEqual(self.admin.get(f'/users/{user_id}/groups'), [])
         self.assertEqual(sync.disable_missing_users(self.admin), [])
         self.assertFalse(self.admin.get(f'/clients/{client_pk}')['enabled'])
         self.assertFalse(self.admin.get(f'/users/{user_id}')['enabled'])
@@ -2078,6 +2086,85 @@ class KeycloakTests(TestCase):
         response = SSOClient().get(reverse('api:v2_users'), headers={'Authorization': f'Bearer {token}'})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.wsgi_request.user, client.user)
+
+    def test_service_client_reads_users_with_scim(self):
+        association = Association.objects.create(name='a')
+        center, other_center = (Organisation.objects.create(name=uuid4().hex, association=association) for _ in range(2))
+        users = [self.create_user() for _ in range(4)]
+        users[2].is_active = False
+        users[2].save()
+        for user, organisation in zip(users, (center, other_center, center)):
+            Membership.objects.create(user=user, organisation=organisation)
+        sync_groups(self.admin, max_removed=100)
+        for user in users:
+            self.sync(user)
+        application, client = self.create_shop(scopes='openid users')
+        self.sync_shop(application, client)
+
+        def sync_reader():
+            fresh = Client.objects.get(pk=client.pk)  # the permissions of a user are cached
+            changes = sync_client(self.admin, fresh) + sync_user_reader(self.admin, fresh, Lookup(self.admin))
+            self.assertEqual(sync_client(self.admin, fresh) + sync_user_reader(self.admin, fresh, Lookup(self.admin)), [])
+            return changes
+
+        def scim(path):
+            token = _send('POST', endpoint('token'), data={
+                'grant_type': 'client_credentials', 'client_id': client.keycloak_client_id, 'client_secret': client.client_secret}).json()['access_token']
+            return requests.get(f'{realm_url()}/scim/v2/{path}', headers={'Authorization': f'Bearer {token}'})
+
+        def found():
+            return {user['id'] for user in scim('Users').json()['Resources']} & {str(user.uuid) for user in users}
+
+        # no permission in the SSO
+        self.assertEqual(sync_reader(), [])
+        self.assertEqual(scim('Users').status_code, 401)
+
+        # the users of one center
+        client.user.user_permissions.add(Permission.objects.get(codename='read_user'))
+        Membership.objects.create(user=client.user, organisation=center)
+        self.assertEqual(sync_reader(), ['default scopes: acr basic membership scim service_account', 'may read users: query-users',
+                                         'may read the users of 1 centers'])
+        self.assertEqual(found(), {str(users[0].uuid), str(users[2].uuid)})
+        self.assertEqual(scim(f'Users/{users[1].uuid}').status_code, 403)
+        user = next(user for user in scim('Users?attributes=userName,name,emails,active,groups').json()['Resources'] if user['id'] == str(users[0].uuid))
+        self.assertEqual((user['userName'], user['active'], user['name']['givenName'], user['emails'][0]['value']),
+                         (users[0].username.lower(), True, 'Ä', str(users[0].primary_email()).lower()))
+        self.assertEqual([group['value'] for group in user['groups']], [str(center.uuid)])
+        self.assertIn('"isCenter":"false"', scim(f'Users/{users[0].uuid}').text)
+
+        # another center
+        Membership.objects.filter(user=client.user).update(organisation=other_center)
+        self.assertEqual(sync_reader(), ['may read the users of 1 centers'])
+        self.assertEqual(found(), {str(users[1].uuid)})
+
+        # a new service account, because the type was changed and changed back
+        Client.objects.filter(pk=client.pk).update(type='web')
+        sync_client(self.admin, Client.objects.get(pk=client.pk))
+        Client.objects.filter(pk=client.pk).update(type='service')
+        self.assertIn('permission for the centers moved to the new service account', sync_reader())
+        self.assertEqual(found(), {str(users[1].uuid)})
+
+        # a new center below the country of the client, without a change of the client
+        country = OrganisationCountry.objects.create(association=association, country=Country.objects.create(
+            name='R', printable_name='R', iso2_code='XR', iso3_code='XR', continent='EU'))
+        client.user.admin_organisation_countries.add(country)
+        self.assertEqual(sync_reader(), [])
+        Organisation.objects.filter(pk=center.pk).update(organisation_country=country)
+        on_save.changes.clear()
+        on_save.group_changed()
+        with self.settings(SSO_KEYCLOAK_SYNC=True):
+            on_save.sync_changes()
+        self.assertEqual(found(), {str(user.uuid) for user in users[:3]})
+
+        # all users
+        client.user.user_permissions.add(Permission.objects.get(codename='access_all_users'))
+        self.assertEqual(sync_reader(), ['may read users: query-users view-users', 'may not read the users of single centers any more'])
+        self.assertEqual(scim(f'Users/{users[3].uuid}').status_code, 200)
+
+        # not any more
+        client.user.user_permissions.clear()
+        self.assertEqual(sync_reader(), ['default scopes: acr basic membership service_account', 'may read users: no'])
+        self.assertEqual(scim('Users').status_code, 401)
 
     def test_missing_scope_does_not_stop_the_rest(self):
         application, client = self.create_shop(scopes='openid profile users')

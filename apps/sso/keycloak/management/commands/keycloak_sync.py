@@ -48,6 +48,8 @@ class Command(BaseCommand):
         for client in self.fresh(clients):
             self.run(client.name, sync.sync_client, admin, client, lookup)
         self.run('centers', sync.sync_groups, admin, max_removed)
+        for client in self.fresh(clients.filter(type='service')):
+            self.run(client.name, sync.sync_user_reader, admin, client, lookup)
 
         users = get_user_model().objects.filter(is_service=False).select_related('sso_auth_profile')
         if options['username']:

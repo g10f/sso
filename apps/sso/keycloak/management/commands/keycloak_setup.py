@@ -3,13 +3,17 @@ import os
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.urls import reverse
-from sso.keycloak.client import ADMIN_SCOPE, API_SCOPES, KeycloakAdmin, KeycloakError, _send
+from sso.keycloak.client import ADMIN_SCOPE, API_SCOPES, KeycloakAdmin, KeycloakError, _send, realm_url
 from sso.keycloak.sync import (
-    CENTER_ATTRIBUTE, COUNTRY_ATTRIBUTE, CREDENTIALS_ATTRIBUTE, MEMBERSHIP_SCOPE, REGION_ATTRIBUTE, SECOND_FACTOR_ROLE, USER_MARKER)
+    CENTER_ATTRIBUTE, COUNTRY_ATTRIBUTE, CREDENTIALS_ATTRIBUTE, MEMBERSHIP_SCOPE, REGION_ATTRIBUTE, SCIM_SCOPE, SECOND_FACTOR_ROLE, USER_MARKER)
 from sso.utils.url import get_base_url
 
-SERVICE_ACCOUNT_ROLES = ['manage-users', 'manage-clients', 'manage-realm', 'view-users', 'view-clients', 'view-realm']
+# With fine-grained permissions only a realm administrator can give other accounts a role for the APIs of Keycloak, and service
+# clients need one to read users, see sync_user_reader.
+SERVICE_ACCOUNT_ROLES = ['realm-admin']
 FLOW = 'browser with second factor'
+# Name of the attribute is_center in the SCIM API
+SCIM_IS_CENTER = 'urn:sso:params:scim:schemas:extension:sso:1.0:User:isCenter'
 
 
 class Command(BaseCommand):
@@ -37,6 +41,7 @@ class Command(BaseCommand):
             self.create_sso_client()
             self.create_api_scopes()
             self.create_membership_scope()
+            self.create_scim_scope()
         except KeycloakError as e:
             raise CommandError(str(e))
         self.stdout.write(self.style.SUCCESS(f'Realm {settings.SSO_KEYCLOAK_REALM} created.'))
@@ -53,6 +58,8 @@ class Command(BaseCommand):
             'otpPolicyType': 'totp', 'otpPolicyAlgorithm': 'HmacSHA1', 'otpPolicyDigits': 6, 'otpPolicyPeriod': 30,
             'otpPolicyInitialCounter': 0, 'otpPolicyLookAheadWindow': settings.SSO_TOTP_TOLERANCE,
             'webAuthnPolicyPasswordlessPasskeysEnabled': True,
+            # service clients read users with the SCIM API, some of them only those of single centers
+            'scimApiEnabled': True, 'adminPermissionsEnabled': True,
             'eventsEnabled': True, 'internationalizationEnabled': True, 'supportedLocales': ['de', 'en']})
         self.admin.realm('POST', '/roles', json={'name': SECOND_FACTOR_ROLE})
 
@@ -64,8 +71,10 @@ class Command(BaseCommand):
                  'locality', 'region', 'country', 'website', 'zoneinfo', 'picture', 'is_subscriber',
                  *settings.SSO_KEYCLOAK_USER_ATTRIBUTES]
         internal_names = ['formatted', 'is_center', USER_MARKER, CREDENTIALS_ATTRIBUTE]
+        annotations = {'is_center': {'kc.scim.schema.attribute': SCIM_IS_CENTER}}
         self.admin.realm('PUT', '/users/profile', json={
-            'attributes': [{'name': name, 'displayName': name, 'permissions': {'view': view, 'edit': ['admin']}}
+            'attributes': [{'name': name, 'displayName': name, 'permissions': {'view': view, 'edit': ['admin']},
+                            'annotations': annotations.get(name, {})}
                            for view, group in ((['admin', 'user'], names), (['admin'], internal_names)) for name in group],
             # An attribute that is missing here is not lost, but only administrators can see it.
             'unmanagedAttributePolicy': 'ADMIN_EDIT'})
@@ -188,3 +197,12 @@ class Command(BaseCommand):
                 'name': claim, 'protocol': 'openid-connect', 'protocolMapper': 'oidc-usermodel-attribute-mapper',
                 'config': {'user.attribute': attribute, 'claim.name': claim, 'jsonType.label': json_type, 'id.token.claim': 'true',
                            'access.token.claim': 'true', 'userinfo.token.claim': 'true'}} for claim, attribute, json_type in claims]})
+
+    def create_scim_scope(self):
+        """Service clients that may read users get it: the SCIM API only accepts tokens with its address in the audience."""
+        self.admin.realm('POST', '/client-scopes', json={
+            'name': SCIM_SCOPE, 'protocol': 'openid-connect',
+            'attributes': {'include.in.token.scope': 'false', 'display.on.consent.screen': 'false'},
+            'protocolMappers': [{
+                'name': 'audience of the SCIM API', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper',
+                'config': {'included.custom.audience': f'{realm_url()}/scim/v2', 'access.token.claim': 'true', 'id.token.claim': 'false'}}]})

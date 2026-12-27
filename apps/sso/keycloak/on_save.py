@@ -161,6 +161,10 @@ def _sync(pks, groups, role_profiles, deleted_clients, deleted_users):
         _run(f'client {client.pk}', sync.sync_client, admin, client, lookup)
     if groups:
         _run('groups', sync.sync_groups, admin)
+    # Which users a service client may read depends on its centers, and with a new or moved center these can be others.
+    readers = Client.objects.filter(type='service') if groups else Client.objects.filter(pk__in=clients, type='service')
+    for client in readers.select_related('user'):
+        _run(f'client {client.pk}', sync.sync_user_reader, admin, client, lookup)
     for user in get_user_model().objects.filter(pk__in=users, is_service=False):
         _run(f'user {user.pk}', sync.sync_user, admin, user, lookup)
     # a rolled back deletion is no deletion
