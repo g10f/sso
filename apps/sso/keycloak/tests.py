@@ -1452,7 +1452,9 @@ class KeycloakTests(TestCase):
 
     def remove_groups(self):
         """The other tests count the groups."""
-        self.admin.realm('DELETE', f'/groups/{sync.load_groups(self.admin)[0]}')
+        for group in Lookup(self.admin).groups.values():
+            if group['parent'] is None:  # the groups below are removed with it
+                self.admin.realm('DELETE', f"/groups/{group['id']}")
 
     def get_roles(self):
         """Names of all roles of self.user for applications, also those that come from a role profile"""
@@ -1861,6 +1863,36 @@ class KeycloakTests(TestCase):
         with self.assertRaises(KeycloakError):
             sync_groups(self.admin, max_removed=1)
         sync_groups(self.admin, max_removed=2)
+
+    def test_countries_at_the_top_level(self):
+        self.addCleanup(self.remove_groups)
+        association = Association.objects.create(name='a')
+        country = OrganisationCountry.objects.create(association=association, country=Country.objects.create(
+            name='Cland', printable_name='Cland', iso2_code='XC', iso3_code='XC', continent='EU'))
+        center = Organisation.objects.create(name=uuid4().hex, association=association, organisation_country=country)
+        Membership.objects.create(user=self.user, organisation=center, primary=True)
+        sync_groups(self.admin, max_removed=100)
+        self.sync(self.user)
+        before = Lookup(self.admin).groups
+        self.assertIsNone(before[country.uuid.hex]['parent'])
+
+        # A country below another group moves to the top level with its centers and their members.
+        name = uuid4().hex
+        foreign = self.admin.realm('POST', '/groups', json={'name': name}).headers['Location'].rsplit('/', 1)[1]
+        self.addCleanup(self.admin.realm, 'DELETE', f'/groups/{foreign}')
+        self.admin.realm('POST', f'/groups/{foreign}/children', json={'id': before[country.uuid.hex]['id'], 'name': 'Cland'})
+        self.assertEqual(Lookup(self.admin).groups[country.uuid.hex]['parent'], foreign)
+        self.assertEqual(sync_groups(self.admin), ['group Cland moved'])
+        self.assertEqual(Lookup(self.admin).groups, before)
+        self.assertEqual([g['path'] for g in self.admin.get(f'/users/{self.user.uuid}/groups')], [f'/Cland/{center.name}'])
+        self.assertEqual(self.admin.get(f'/groups/{foreign}')['name'], name)
+
+        # The name of a group that does not come from the SSO: a warning, and that group stays as it is.
+        Country.objects.filter(pk=country.country_id).update(name=name, printable_name=name)
+        changes = sync_groups(self.admin)
+        self.assertEqual(len(changes), 1, changes)
+        self.assertTrue(changes[0].startswith(f'WARNING group {name}'), changes)
+        self.assertEqual(Lookup(self.admin).groups, before)
 
     def test_centers_with_the_same_name(self):
         """Keycloak refuses two groups with the same name below the same parent."""

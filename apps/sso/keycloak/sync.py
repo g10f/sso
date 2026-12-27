@@ -47,8 +47,6 @@ CREDENTIALS_ATTRIBUTE = 'sso_credentials'
 
 # Realm role: the login flow of Keycloak demands a second factor from the users who have it.
 SECOND_FACTOR_ROLE = 'second-factor-required'
-# All centers are below this group, so that other groups of the realm are never touched.
-CENTERS_GROUP = 'centers'
 # More users, clients or groups at once are not disabled or removed: that would rather be a mistake (e.g. the wrong
 # database) than a change. keycloak_sync --max-removed allows more.
 MAX_REMOVED = 20
@@ -137,7 +135,7 @@ class Lookup:
     @cached_property
     def groups(self):
         """{uuid hex of the center, region or country: group}"""
-        return load_groups(self._admin)[1]
+        return load_groups(self._admin)
 
 
 # Applications: a client without any login that only carries the roles. So the roles don't depend on one of the clients
@@ -537,21 +535,22 @@ def _release_role_name(admin, current, name):
 # Centers: country > region (if there is one) > center
 
 def load_groups(admin):
-    """(id of CENTERS_GROUP, {uuid hex of the center, region or country in the SSO: group})"""
-    root = next((g for g in admin.get('/groups', search=CENTERS_GROUP, exact='true') if g['name'] == CENTERS_GROUP), None)
-    root_id = root['id'] if root else _created_id(admin.realm('POST', '/groups', json={'name': CENTERS_GROUP}))
+    """
+    {uuid hex of the center, region or country in the SSO: group}. The parent of a group at the top level is None. Other
+    groups have no GROUP_MARKER and are never touched. Below them is searched as well, for groups that were moved there.
+    """
     groups = {}
 
-    def load_children(parent):
-        for group in list(_pages(admin, f'/groups/{parent}/children', briefRepresentation='false')):
+    def load(path, parent):
+        for group in list(_pages(admin, path, briefRepresentation='false')):
             uuid = _get_group_uuid(group)
             if uuid:
                 groups[uuid] = {'id': group['id'], 'name': group['name'], 'parent': parent, 'attributes': group['attributes']}
             if group.get('subGroupCount', 0):
-                load_children(group['id'])
+                load(f"/groups/{group['id']}/children", group['id'])
 
-    load_children(root_id)
-    return root_id, groups
+    load('/groups', None)
+    return groups
 
 
 def _get_group_uuid(group):
@@ -561,7 +560,7 @@ def _get_group_uuid(group):
 def _get_wanted_groups():
     """
     [(uuid hex, name, uuid hex of the parent or None, attributes)], parents first. A center without a region is directly below its
-    country, one without a country directly below CENTERS_GROUP. Only what is active, and not what is managed externally.
+    country, one without a country at the top level. Only what is active, and not what is managed externally.
     """
     organisations = list(Organisation.objects.filter(**SYNCED_CENTERS)
                          .select_related('admin_region', 'organisation_country').order_by('pk'))
@@ -596,7 +595,7 @@ def _unique_name(name, uuid):
 
 def sync_groups(admin, max_removed=MAX_REMOVED):
     changes = []
-    root_id, groups = load_groups(admin)
+    groups = load_groups(admin)
     wanted = _get_wanted_groups()
     removed = groups.keys() - {uuid for uuid, _, _, _ in wanted}
     _release_names(admin, groups, removed, {name for _, name, _, _ in wanted})
@@ -604,7 +603,7 @@ def sync_groups(admin, max_removed=MAX_REMOVED):
         if parent_uuid and parent_uuid not in groups:
             changes.append(f'WARNING group {name} was not created, its parent is missing')
             continue
-        parent = groups[parent_uuid]['id'] if parent_uuid else root_id
+        parent = groups[parent_uuid]['id'] if parent_uuid else None
         try:
             changes += _sync_group(admin, groups, uuid, name, parent, attributes)
         except KeycloakNotReachable:
@@ -647,7 +646,7 @@ def _sync_group(admin, groups, uuid, name, parent, attributes):
     attributes = {GROUP_MARKER: [uuid], **attributes}
     representation = {'name': name, 'attributes': attributes}
     if group is None:
-        pk = _created_id(admin.realm('POST', f'/groups/{parent}/children', json=representation))
+        pk = _created_id(admin.realm('POST', _children_path(parent), json=representation))
         groups[uuid] = {'id': pk, 'name': name, 'parent': parent, 'attributes': attributes}
         return [f'group {name} created']
     if group['name'] != name and group['parent'] != parent:
@@ -670,9 +669,13 @@ def _sync_group(admin, groups, uuid, name, parent, attributes):
     return changes
 
 
+def _children_path(parent):
+    return f'/groups/{parent}/children' if parent else '/groups'
+
+
 def _move_group(admin, group, name, parent):
     # an existing id moves the group with its members
-    admin.realm('POST', f'/groups/{parent}/children', json={'id': group['id'], 'name': name})
+    admin.realm('POST', _children_path(parent), json={'id': group['id'], 'name': name})
     group['parent'] = parent
 
 
