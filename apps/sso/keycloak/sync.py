@@ -49,8 +49,6 @@ CREDENTIALS_ATTRIBUTE = 'sso_credentials'
 SECOND_FACTOR_ROLE = 'second-factor-required'
 # All centers are below this group, so that other groups of the realm are never touched.
 CENTERS_GROUP = 'centers'
-# The realm roles of the role profiles start with it, so that they can't have the name of another realm role.
-ROLE_PROFILE_PREFIX = 'profile: '
 # More users, clients or groups at once are not disabled or removed: that would rather be a mistake (e.g. the wrong
 # database) than a change. keycloak_sync --max-removed allows more.
 MAX_REMOVED = 20
@@ -455,7 +453,8 @@ def sync_role_profiles(admin, lookup, max_removed=MAX_REMOVED):
             admin.realm('DELETE', f"/roles-by-id/{current[uuid]['id']}")
             changes.append(f"role {current.pop(uuid)['name']} removed")
 
-    # In the SSO two role profiles can have the same name, in Keycloak not.
+    # In the SSO two role profiles can have the same name, in Keycloak not. If another realm role already has the name
+    # (e.g. offline_access), Keycloak refuses it and the role profile gets a warning.
     count = Counter(names.values())
     for pk in names:
         # Read again: with data from the start a role would come back that was removed and synced in the meantime.
@@ -463,7 +462,7 @@ def sync_role_profiles(admin, lookup, max_removed=MAX_REMOVED):
         if profile is None:
             continue
         uuid = profile.uuid.hex
-        name = ROLE_PROFILE_PREFIX + (_unique_name(profile.name, uuid) if count[profile.name] > 1 else profile.name)
+        name = _unique_name(profile.name, uuid) if count[profile.name] > 1 else profile.name
         try:
             changes += _sync_role_profile(admin, lookup, uuid, name, profile)
         except KeycloakNotReachable:

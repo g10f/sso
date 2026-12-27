@@ -1409,7 +1409,7 @@ class KeycloakTests(TestCase):
         self.assertEqual(sync_application(self.admin, application), [])
 
         profile = self.create_role_profile(roles[0])
-        name = f'profile: {profile.name}'
+        name = profile.name
         self.user.role_profiles.add(profile)
         # Not in Keycloak yet: the user gets the role directly.
         self.assertEqual(self.sync(self.user), ['user created with 1 credentials', f'WARNING role profile {profile.name} is missing in Keycloak',
@@ -1468,7 +1468,7 @@ class KeycloakTests(TestCase):
         changes = self.sync_role_profiles()
         self.assertIn(f'WARNING role {application.uuid}/Admin is missing in Keycloak', changes)
         sync_application(self.admin, application)
-        self.assertEqual(self.sync_role_profiles(), ['profile: First / A: roles added: Admin'])
+        self.assertEqual(self.sync_role_profiles(), ['First / A: roles added: Admin'])
 
         self.user.role_profiles.add(first)
         self.sync(self.user)
@@ -1481,13 +1481,13 @@ class KeycloakTests(TestCase):
         self.assertEqual(self.sync_role_profiles() + self.sync(self.user), [])
         roles = Lookup(self.admin).role_profiles
         self.assertEqual({uuid: role['id'] for uuid, role in roles.items()}, ids)
-        self.assertEqual([roles[p.uuid.hex]['name'] for p in (first, second)], ['profile: Second', 'profile: First / A'])
+        self.assertEqual([roles[p.uuid.hex]['name'] for p in (first, second)], ['Second', 'First / A'])
 
         # two with the same name
         RoleProfile.objects.filter(pk=second.pk).update(name='Second')
         self.sync_role_profiles()
         roles = Lookup(self.admin).role_profiles
-        self.assertEqual({roles[p.uuid.hex]['name'] for p in (first, second)}, {f'profile: Second ({p.uuid.hex[:8]})' for p in (first, second)})
+        self.assertEqual({roles[p.uuid.hex]['name'] for p in (first, second)}, {f'Second ({p.uuid.hex[:8]})' for p in (first, second)})
 
         # Roles that an administrator has added in the console stay. Realm roles without the marker are not touched.
         foreign = uuid4().hex
@@ -1498,7 +1498,7 @@ class KeycloakTests(TestCase):
         self.assertIn(foreign, [r['name'] for r in self.admin.get(f"/roles-by-id/{ids[first.uuid.hex]}/composites")])
 
         # A name that Keycloak refuses, or too many deleted ones: the role is taken away nevertheless.
-        self.admin.realm('POST', '/roles', json={'name': 'profile: taken'})
+        self.admin.realm('POST', '/roles', json={'name': 'taken'})
         RoleProfile.objects.filter(pk=first.pk).update(name='taken')
         first.application_roles.clear()
         changes = self.sync_role_profiles()
@@ -1513,7 +1513,7 @@ class KeycloakTests(TestCase):
         RoleProfile.objects.filter(pk=second.pk).update(name='Renamed')
         self.sync_role_profiles()
         self.user.role_profiles.add(second)
-        self.assertEqual(sync_user(self.admin, self.user, lookup), ['role profiles added: profile: Renamed'])
+        self.assertEqual(sync_user(self.admin, self.user, lookup), ['role profiles added: Renamed'])
 
         third = self.create_role_profile(application_role)
         self.sync_role_profiles()

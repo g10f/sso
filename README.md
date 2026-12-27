@@ -313,7 +313,7 @@ What else the sync writes for the tokens of Keycloak:
 | Object in the SSO | In Keycloak |
 | --- | --- |
 | User | Attributes for the standard scopes `profile`, `address` and `phone`, with the same values as at the userinfo endpoint of the SSO: one address and one phone number, the primary one if there is one. Also `is_center`, `is_subscriber` and the attributes in `SSO_KEYCLOAK_USER_ATTRIBUTES`. |
-| Role profile | Realm role `profile: <name>` that contains the roles of the applications (composite role). Users get this role, and directly only the roles that were given to them individually. A role that is still missing in the role profile in Keycloak is given directly until it is there. |
+| Role profile | Realm role with the same name. It contains the roles of the applications (composite role). Users get this role, and directly only the roles that were given to them individually. A role that is still missing in the role profile in Keycloak is given directly until it is there. |
 | Center, region, country | Groups with the attributes `center_uuid`, `region_uuid` and `country_code` (ISO code). A user in the group of a center also gets the values of the groups above it. |
 | Application | Address, order and "global navigation" at the client with the roles: base URL, `sso.order`, `sso.navigation`. A mapper can build a menu of the applications from it. |
 
