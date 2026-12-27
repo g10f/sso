@@ -435,8 +435,21 @@ msgstr "Anwendungsadmin"
 msgid "The user does not exists"
 msgstr "Der Benutzer existiert nicht"
 
-msgid "Can access all users"
-msgstr "Kann auf alle User zugreifen"
+msgid "Access to users"
+msgstr "Zugriff auf Nutzer"
+
+msgid "No access"
+msgstr "Kein Zugriff"
+
+msgid "Only users of the assigned centers, regions and countries"
+msgstr "Nur Nutzer der zugeordneten Zentren, Regionen und Länder"
+
+msgid "All users"
+msgstr "Alle Nutzer"
+
+#, python-format
+msgid "Assigned: %(assigned)s. This is changed in the admin at the service account %(username)s."
+msgstr "Zugeordnet: %(assigned)s. Das wird im Admin am Dienstkonto %(username)s geändert."
 
 msgid "Type"
 msgstr ""

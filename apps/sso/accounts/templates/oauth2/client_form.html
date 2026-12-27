@@ -26,9 +26,7 @@
           {% include 'include/_field.html' with field=form.device_authorization_grant %}
         {% endif %}
         {% include 'include/_field.html' with field=form.name %}
-        {% if user.is_global_user_admin or user.is_global_app_user_admin %}
-          {% include 'include/_field.html' with field=form.can_access_all_users %}
-        {% endif %}
+        {% include 'include/_field.html' with field=form.user_access %}
         {% include 'include/_field.html' with field=form.scopes %}
         {% include 'include/_field.html' with field=form.roles_type %}
         {% if form.uuid %}

@@ -107,7 +107,9 @@ class ApplicationAdminForm(BaseTabularInlineForm):
 
 
 class ClientForm(ClientIdFormMixin, BaseForm):
-    can_access_all_users = forms.BooleanField(label=_('Can access all users'), required=False, widget=bootstrap.CheckboxInput())
+    # only for service clients, the other types are posted without it
+    user_access = forms.ChoiceField(label=_('Access to users'), choices=Client.UserAccess.choices, initial=Client.UserAccess.NONE, required=False,
+                                    widget=bootstrap.Select())
     type = forms.ChoiceField(label=_('Type'), help_text=mark_safe(_(
         "Confidential client (can store a secret), Public client for <a href='https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowSteps'>authorisation code flow</a> "
         "or service account client with <a href='https://datatracker.ietf.org/doc/html/rfc6749#section-4.4'>client credentials grant</a>. "
@@ -146,7 +148,7 @@ class ClientForm(ClientIdFormMixin, BaseForm):
             instance = kwargs['instance']
             if instance.scopes:
                 kwargs['initial']['scopes'] = instance.scopes.split()
-            kwargs['initial']['can_access_all_users'] = instance.has_access_to_all_users
+            kwargs['initial']['user_access'] = instance.user_access
 
         super().__init__(*args, **kwargs)
         if self.instance.pk is None:
@@ -158,7 +160,21 @@ class ClientForm(ClientIdFormMixin, BaseForm):
         if not settings.SSO_DEVICE_AUTHORIZATION_GRANT:
             # feature flag for the device authorization grant
             del self.fields['device_authorization_grant']
+        self._init_user_access()
         self._init_keycloak_client_id()
+
+    def _init_user_access(self):
+        """
+        Everybody sees the access, but only administrators of all users can change it: a posted value of a disabled field is ignored.
+        """
+        field = self.fields['user_access']
+        field.disabled = not Client.can_set_user_access(self.user)
+        account = self.instance.user
+        if account:
+            assigned = [str(item) for items in (account.organisations, account.admin_regions, account.admin_organisation_countries,
+                                                account.admin_associations) for item in items.all()]
+            field.help_text = _('Assigned: %(assigned)s. This is changed in the admin at the service account %(username)s.') % {
+                'assigned': ', '.join(assigned) or '-', 'username': account.username}
 
     def _init_keycloak_client_id(self):
         """
@@ -207,9 +223,10 @@ class ClientForm(ClientIdFormMixin, BaseForm):
         if self.instance.type == 'service':
             instance.ensure_service_user_exists()
 
-            can_access_all_users = self.cleaned_data['can_access_all_users']
-            if can_access_all_users is not None:
-                instance.set_access_to_all_users(can_access_all_users, self.user)
+            # Only a changed value: saving the form for another reason must not touch the permissions of the service account.
+            user_access = self.cleaned_data['user_access']
+            if user_access and 'user_access' in self.changed_data:
+                instance.set_user_access(user_access, self.user)
         else:
             self.instance.remove_service_user()
 

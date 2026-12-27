@@ -424,7 +424,20 @@ msgstr ""
 msgid "The user does not exists"
 msgstr ""
 
-msgid "Can access all users"
+msgid "Access to users"
+msgstr ""
+
+msgid "No access"
+msgstr ""
+
+msgid "Only users of the assigned centers, regions and countries"
+msgstr ""
+
+msgid "All users"
+msgstr ""
+
+#, python-format
+msgid "Assigned: %(assigned)s. This is changed in the admin at the service account %(username)s."
 msgstr ""
 
 msgid "Type"

@@ -1,4 +1,3 @@
-from selenium.common.exceptions import NoSuchElementException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.select import Select
 
@@ -29,7 +28,7 @@ class AppSelfServiceSeleniumTests(SSOSeleniumTests):
         browser.find_element(by=By.CSS_SELECTOR, value="a[rel='add-client']").click()
         browser.find_element(by=By.NAME, value="name").send_keys("my-secret-client")
         Select(browser.find_element(by=By.NAME, value="type")).select_by_value("service")
-        browser.find_element(by=By.NAME, value="can_access_all_users").click()
+        Select(browser.find_element(by=By.NAME, value="user_access")).select_by_value("all")
         self.submit_form()
         browser.find_element(by=By.CLASS_NAME, value="alert-success")
         client_update_uri = browser.find_element(by=By.CSS_SELECTOR, value="a[rel='update-client']").get_attribute("href")
@@ -59,9 +58,8 @@ class AppSelfServiceSeleniumTests(SSOSeleniumTests):
         browser.find_element(by=By.CSS_SELECTOR, value="a[rel='add-client']").click()
         browser.find_element(by=By.NAME, value="name").send_keys(service_account_client_name)
         Select(browser.find_element(by=By.NAME, value="type")).select_by_value("service")
-        with self.assertRaises(NoSuchElementException):
-            # ensure can_access_all_users is not available unless user has access to all users
-            browser.find_element(by=By.NAME, value="can_access_all_users")
+        # the access can only be changed by a user with access to all users
+        self.assertFalse(browser.find_element(by=By.NAME, value="user_access").is_enabled())
         self.submit_form()
         browser.find_element(by=By.CLASS_NAME, value="alert-success")
 

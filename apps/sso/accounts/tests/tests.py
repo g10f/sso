@@ -3,12 +3,15 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, user_logged_in
+from django.contrib.auth.models import Permission
 from django.urls import reverse
 from django.test import RequestFactory, TestCase, override_settings
+from django.utils.html import escape
 from django.utils.timezone import now
+from sso.accounts.forms import ClientForm
 from sso.accounts.models import Application, OrganisationChange
 from sso.oauth2.models import Client
-from sso.organisations.models import Organisation, OrganisationCountry
+from sso.organisations.models import AdminRegion, Organisation, OrganisationCountry
 from sso.test.client import SSOClient
 
 
@@ -83,6 +86,44 @@ class AccountsTest(TestCase):
         self.assertEqual(changed_client.name, 'renamed client')
         self.assertEqual(changed_client.uuid, client.uuid)
         self.assertEqual(changed_client.application, application)
+
+    def test_user_access_of_a_service_client(self):
+        """
+        The form shows which users the service account can read. Saving it without a change keeps all permissions.
+        """
+        self.assertTrue(self.client.login(username='GlobalAdmin', password='secret007'))
+        client = Client.objects.create(application=Application.objects.first(), name='test client', type='service', scopes='openid users')
+        client.ensure_service_user_exists()
+        region = AdminRegion.objects.first()
+        client.user.admin_regions.add(region)
+        client.user.user_permissions.set(Permission.objects.filter(codename__in=['read_user', 'change_user']))
+        update_url = reverse('accounts:client_update', kwargs={'uuid': client.uuid.hex})
+
+        def save(user_access):
+            response = self.client.post(update_url, self.client_form_data(type='service', user_access=user_access))
+            self.assertEqual(response.status_code, 302)
+            return set(client.user.user_permissions.values_list('codename', flat=True))
+
+        response = self.client.get(update_url)
+        self.assertEqual(response.context['form']['user_access'].value(), 'assigned')
+        self.assertContains(response, escape(str(region)))
+        self.assertEqual(save('assigned'), {'read_user', 'change_user'})
+        self.assertEqual(save('all'), {'read_user', 'access_all_users', 'change_user'})
+        self.assertEqual(self.client.get(update_url).context['form']['user_access'].value(), 'all')
+        self.assertEqual(save('assigned'), {'read_user', 'change_user'})
+        self.assertEqual(save(''), {'read_user', 'change_user'})
+        self.assertEqual(save('none'), {'change_user'})
+
+    def test_user_access_can_only_be_changed_with_access_to_all_users(self):
+        client = Client.objects.create(application=Application.objects.first(), name='test client', type='service', scopes='openid')
+        client.ensure_service_user_exists()
+        user = get_user_model().objects.get(username='ApplicationAdmin')
+        self.assertFalse(user.is_global_user_admin or user.is_global_app_user_admin)
+        form = ClientForm(self.client_form_data(type='service', user_access='all'), instance=client, initial={}, user=user)
+        self.assertTrue(form.fields['user_access'].disabled)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        self.assertFalse(client.user.user_permissions.exists())
 
     def test_application_detail_shows_app_id(self):
         # the app id is shown in the same notation as in the API (hex, without dashes)

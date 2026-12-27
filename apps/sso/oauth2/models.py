@@ -195,7 +195,18 @@ class Client(AbstractBaseModel):
         (ROLE_LIST, _('List')),
         (ROLE_LIST_WITH_ORGANISATIONS, _('List with organisations'))
     ]
-    access_to_all_users_permissions = ("access_all_users", "read_user")
+
+    class UserAccess(models.TextChoices):
+        NONE = 'none', _('No access')
+        ASSIGNED = 'assigned', _('Only users of the assigned centers, regions and countries')
+        ALL = 'all', _('All users')
+
+    # the permissions of the service account
+    user_access_permissions = {
+        UserAccess.NONE: (),
+        UserAccess.ASSIGNED: ('read_user',),
+        UserAccess.ALL: ('read_user', 'access_all_users'),
+    }
     name = models.CharField(_("name"), max_length=255)
     application = models.ForeignKey(Application, on_delete=models.SET_NULL, verbose_name=_('application'), blank=True,
                                     null=True)
@@ -295,23 +306,34 @@ class Client(AbstractBaseModel):
 
     @property
     def has_access_to_all_users(self):
-        perm_list = [f'accounts.{perm}' for perm in self.access_to_all_users_permissions]
-        return self.user and self.user.has_perms(perm_list)
+        return self.user_access == self.UserAccess.ALL
 
-    def set_access_to_all_users(self, access_all_users, user):
+    @property
+    def user_access(self):
+        """
+        Which users the service account of the client can read. Without read_user it is none, whatever other permissions it has.
+        """
+        if self.user is None or not self.user.is_user_admin:
+            return self.UserAccess.NONE
+        return self.UserAccess.ALL if self.user.is_global_user_admin else self.UserAccess.ASSIGNED
+
+    @staticmethod
+    def can_set_user_access(user):
+        return user.is_global_user_admin or user.is_global_app_user_admin
+
+    def set_user_access(self, user_access, user):
         if self.type != 'service':
-            logger.warning("set_access_to_all_users is only relevant for clients of type service")
+            logger.warning("set_user_access is only relevant for clients of type service")
             return
-        if not user.is_global_user_admin and not user.is_global_app_user_admin:
-            logger.warning("set_access_to_all_users is only allowed for users with global user access")
+        if not self.can_set_user_access(user):
+            logger.warning("set_user_access is only allowed for users with global user access")
             return
         self.ensure_service_user_exists()
-        content_type = ContentType.objects.get_for_model(User)
-        permissions = Permission.objects.filter(codename__in=self.access_to_all_users_permissions, content_type=content_type)
-        if access_all_users:
-            self.user.user_permissions.add(*permissions)
-        else:
-            self.user.user_permissions.remove(*permissions)
+        wanted = self.user_access_permissions[user_access]
+        permissions = Permission.objects.filter(codename__in=self.user_access_permissions[self.UserAccess.ALL],
+                                                content_type=ContentType.objects.get_for_model(User))
+        self.user.user_permissions.add(*permissions.filter(codename__in=wanted))
+        self.user.user_permissions.remove(*permissions.exclude(codename__in=wanted))
 
     def ensure_service_user_exists(self):
         if self.type != 'service':

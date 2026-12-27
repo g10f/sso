@@ -117,17 +117,17 @@ function showTab(selector) {
         switch(type) {
             case "service":
                 // disable redirect_uris post_logout_redirect_uris and
-                // enable can_access_all_users client_secret
+                // enable user_access client_secret
                 $(".oidc-client [name='redirect_uris']").parent().parent().addClass('hidden')
                 $(".oidc-client [name='post_logout_redirect_uris']").parent().parent().addClass('hidden')
-                $(".oidc-client [name='can_access_all_users']").parent().parent().removeClass('hidden')
+                $(".oidc-client [name='user_access']").parent().parent().removeClass('hidden')
                 $(".oidc-client [name='client_secret']").parent().parent().removeClass('hidden')
                 $(".oidc-client [name='device_authorization_grant']").parent().parent().addClass('hidden')
                 break;
             case "web":
                 $(".oidc-client [name='redirect_uris']").parent().parent().removeClass('hidden')
                 $(".oidc-client [name='post_logout_redirect_uris']").parent().parent().removeClass('hidden')
-                $(".oidc-client [name='can_access_all_users']").parent().parent().addClass('hidden')
+                $(".oidc-client [name='user_access']").parent().parent().addClass('hidden')
                 $(".oidc-client [name='client_secret']").parent().parent().removeClass('hidden')
                 $(".oidc-client [name='device_authorization_grant']").parent().parent().addClass('hidden')
                 break;
@@ -135,7 +135,7 @@ function showTab(selector) {
             case "javascript":
                 $(".oidc-client [name='redirect_uris']").parent().parent().removeClass('hidden')
                 $(".oidc-client [name='post_logout_redirect_uris']").parent().parent().removeClass('hidden')
-                $(".oidc-client [name='can_access_all_users']").parent().parent().addClass('hidden')
+                $(".oidc-client [name='user_access']").parent().parent().addClass('hidden')
                 $(".oidc-client [name='client_secret']").parent().parent().addClass('hidden')
                 $(".oidc-client [name='device_authorization_grant']").parent().parent().toggleClass('hidden', type !== 'native')
                 break;
