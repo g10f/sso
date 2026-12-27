@@ -14,14 +14,14 @@ logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    help = 'Syncs applications with their roles, clients, centers and users to Keycloak. Can be repeated, only ' \
+    help = 'Syncs applications with their roles, role profiles, clients, centers and users to Keycloak. Can be repeated, only ' \
            'differences are written. Passwords and TOTP devices are included until SSO_KEYCLOAK_LOGIN is enabled.'
 
     def add_arguments(self, parser):
         parser.add_argument('--username', action='append', help='only this user, can be repeated')
         parser.add_argument('--limit', type=int, help='only the first users')
         parser.add_argument('--max-removed', type=int, default=sync.MAX_REMOVED,
-                            help='stop if more users, clients or groups than this would be disabled or removed at once')
+                            help='stop if more users, clients, role profiles or groups than this would be disabled or removed at once')
 
     def handle(self, *args, **options):
         admin = KeycloakAdmin()
@@ -43,14 +43,15 @@ class Command(BaseCommand):
         # all applications before the clients: the service account of a client can have roles of other applications
         for application in self.fresh(Application.objects.all()):
             self.run(application.title, sync.sync_application, admin, application)
+        lookup = sync.Lookup(admin)
+        self.run('role profiles', sync.sync_role_profiles, admin, lookup, max_removed)
         for client in self.fresh(clients):
-            self.run(client.name, sync.sync_client, admin, client)
+            self.run(client.name, sync.sync_client, admin, client, lookup)
         self.run('centers', sync.sync_groups, admin, max_removed)
 
         users = get_user_model().objects.filter(is_service=False).select_related('sso_auth_profile')
         if options['username']:
             users = users.filter(username__in=options['username'])
-        lookup = sync.Lookup(admin)
         for user in self.fresh(users, options['limit']):
             self.run(user.pk, sync.sync_user, admin, user, lookup)
         self.run('deleted users', sync.disable_missing_users, admin, max_removed)

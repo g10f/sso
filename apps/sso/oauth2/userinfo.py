@@ -23,7 +23,8 @@ def absolute_uri(request, url):
 
 
 def get_address_claim(user):
-    address = user.useraddress_set.order_by('-primary').select_related('country').first()
+    # pk: without a primary address always the same one
+    address = user.useraddress_set.order_by('-primary', 'pk').select_related('country').first()
     if address is None:
         return None
     locality = ' '.join(filter(None, [address.postal_code, address.city]))
@@ -36,6 +37,11 @@ def get_address_claim(user):
         'postal_code': address.postal_code,
         'country': address.country.iso2_code,
     })
+
+
+def get_phone_number(user):
+    phone_number = user.userphonenumber_set.order_by('-primary', 'pk').first()
+    return phone_number.phone if phone_number else None
 
 
 def get_userinfo_claims(request):
@@ -71,8 +77,7 @@ def get_userinfo_claims(request):
         claims['address'] = get_address_claim(user)
 
     if 'phone' in scopes:
-        phone_number = user.userphonenumber_set.order_by('-primary').first()
-        claims['phone_number'] = phone_number.phone if phone_number else None
+        claims['phone_number'] = get_phone_number(user)
 
     # same roles claim as in the id token
     if request.client.application:

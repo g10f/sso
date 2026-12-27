@@ -122,6 +122,8 @@ SSO_KEYCLOAK_URL = os.getenv('SSO_KEYCLOAK_URL', '')  # e.g. https://idp.example
 SSO_KEYCLOAK_REALM = os.getenv('SSO_KEYCLOAK_REALM', 'sso')
 SSO_KEYCLOAK_CLIENT_ID = os.getenv('SSO_KEYCLOAK_CLIENT_ID', 'sso')
 SSO_KEYCLOAK_CLIENT_SECRET = os.getenv('SSO_KEYCLOAK_CLIENT_SECRET', '')
+# Names of the additional user attributes (UserAttribute) that are copied to Keycloak, separated by commas
+SSO_KEYCLOAK_USER_ATTRIBUTES = [name.strip() for name in os.getenv('SSO_KEYCLOAK_USER_ATTRIBUTES', '').split(',') if name.strip()]
 
 SSO_DEFAULT_THEME = os.getenv("SSO_DEFAULT_THEME", 'auto')
 SSO_ENABLE_PLAUSIBLE = os.getenv('SSO_ENABLE_PLAUSIBLE', 'False').lower() in ('true', '1', 't')

@@ -1,6 +1,6 @@
 """
-One-way sync SSO -> Keycloak: the clients of the applications with their roles, the centers as groups, and the users with
-their effective roles and centers.
+One-way sync SSO -> Keycloak: the clients of the applications with their roles, the role profiles as composite roles, the
+centers as groups, and the users with their profile data, roles and centers.
 
 Every function compares first and writes only differences, so it can be repeated at any time. Objects in Keycloak that
 don't carry the marker of the SSO are never changed. The functions return the list of changes; a change that starts with
@@ -9,27 +9,39 @@ WARNING needs a look by somebody.
 from collections import Counter, defaultdict
 from datetime import timedelta
 from functools import cached_property
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db.models import F
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
-from sso.accounts.models import Application, ApplicationRole
-from sso.accounts.models.application import get_applicationrole_ids
+from sso.accounts.models import Application, ApplicationRole, RoleProfile
 from sso.keycloak import naming
 from sso.keycloak.client import API_SCOPES, KeycloakError, KeycloakNotReachable
 from sso.keycloak.credentials import password_to_keycloak, totp_to_keycloak
 from sso.keycloak.models import EndedSession
 from sso.oauth2.models import Client
+from sso.oauth2.userinfo import OIDC_GENDER, get_address_claim, get_phone_number
 from sso.organisations.models import AdminRegion, Organisation, OrganisationCountry
+from sso.utils.url import get_base_url
 
 # Markers of the objects that belong to the SSO
 USER_MARKER = 'sso_managed'
 CLIENT_MARKER = 'sso.client'
 APPLICATION_MARKER = 'sso.application'
 GROUP_MARKER = 'sso_uuid'
+ROLE_PROFILE_MARKER = 'sso_role_profile'
+# Attributes of an application for the menu of the applications in the ID token. Title and address are the name and the base
+# url of the client.
+APPLICATION_ORDER = 'sso.order'
+APPLICATION_NAVIGATION = 'sso.navigation'
+# Attributes of the groups for the claims center, region and country. A user gets the values of the own center and of the
+# groups above it. The names must not be "region" and "country": the claim address reads the user attributes with these names,
+# and a value of the user would win over the one of the group.
+CENTER_ATTRIBUTE = 'center_uuid'
+REGION_ATTRIBUTE = 'region_uuid'
+COUNTRY_ATTRIBUTE = 'country_code'
 # Attribute of a user: fingerprint of the credentials that were transferred last
 CREDENTIALS_ATTRIBUTE = 'sso_credentials'
 
@@ -37,6 +49,8 @@ CREDENTIALS_ATTRIBUTE = 'sso_credentials'
 SECOND_FACTOR_ROLE = 'second-factor-required'
 # All centers are below this group, so that other groups of the realm are never touched.
 CENTERS_GROUP = 'centers'
+# The realm roles of the role profiles start with it, so that they can't have the name of another realm role.
+ROLE_PROFILE_PREFIX = 'profile: '
 # More users, clients or groups at once are not disabled or removed: that would rather be a mistake (e.g. the wrong
 # database) than a change. keycloak_sync --max-removed allows more.
 MAX_REMOVED = 20
@@ -44,7 +58,9 @@ MAX_REMOVED = 20
 PASSWORD_CHECK_PERIOD = timedelta(days=1)
 
 # Every client gets these scopes, the others only if it is allowed to use them in the SSO and asks for them.
-DEFAULT_SCOPES = {'basic', 'acr'}
+# MEMBERSHIP_SCOPE has the claims about the center of the user and the menu of the applications.
+MEMBERSHIP_SCOPE = 'membership'
+DEFAULT_SCOPES = {'basic', 'acr', MEMBERSHIP_SCOPE}
 # additionally for service clients: the claim client_id shows that the client got the token for itself, see tokens.py
 SERVICE_SCOPES = {'service_account'}
 OPTIONAL_SCOPES = {'profile', 'email', 'address', 'phone', 'offline_access'} | API_SCOPES
@@ -87,6 +103,7 @@ class Lookup:
     def __init__(self, admin):
         self._admin = admin
         self._applications = {}
+        self._profile_roles = {}
 
     def get_application(self, uuid):
         """{'id': id of the role container, 'roles': {name: role}}, or None if it is no application of the SSO"""
@@ -97,6 +114,23 @@ class Lookup:
                 'roles': {role['name']: role for role in self._admin.get(f"/clients/{container['id']}/roles")},
             } if container else None
         return self._applications[uuid]
+
+    @cached_property
+    def role_profiles(self):
+        """{uuid hex of the role profile: {'id': id of the realm role, 'name': its name}}"""
+        return load_role_profiles(self._admin)
+
+    def reload_role_profiles(self):
+        self.__dict__.pop('role_profiles', None)
+
+    def get_profile_roles(self, uuid):
+        """{(uuid of the application, name): role}, the roles in the realm role of a role profile in Keycloak"""
+        if uuid not in self._profile_roles:
+            composites = self._admin.get(f"/roles-by-id/{self.role_profiles[uuid]['id']}/composites")
+            # Other roles don't belong to the SSO, e.g. if an administrator has added one in the console.
+            self._profile_roles[uuid] = {(role['containerId'], role['name']): role for role in composites
+                                         if role['clientRole'] and self.get_application(role['containerId'])}
+        return self._profile_roles[uuid]
 
     @cached_property
     def second_factor_role(self):
@@ -127,13 +161,18 @@ def sync_application(admin, application):
         'name': application.title,
         'description': 'Roles of the application',
         'enabled': application.is_active,
+        'baseUrl': application.url,
         'publicClient': False,
         'standardFlowEnabled': False,
         'implicitFlowEnabled': False,
         'directAccessGrantsEnabled': False,
         'serviceAccountsEnabled': False,
         'fullScopeAllowed': False,
-        'attributes': {APPLICATION_MARKER: application.uuid.hex},
+        'attributes': {
+            APPLICATION_MARKER: application.uuid.hex,
+            APPLICATION_ORDER: str(application.order),
+            APPLICATION_NAVIGATION: str(application.global_navigation).lower(),
+        },
     }
     pk = str(application.uuid)
     current = _find_client(admin, pk, APPLICATION_MARKER)
@@ -246,7 +285,7 @@ def roles_mapper(container):
     }
 
 
-def sync_client(admin, client):
+def sync_client(admin, client, lookup=None):
     """The application of the client has to be synced before."""
     changes = []
     container = None
@@ -288,7 +327,7 @@ def sync_client(admin, client):
     if container:
         changes += _sync_role_scope(admin, path, container)
     if client.type == 'service' and client.user:
-        changes += _sync_service_account(admin, path, client.user)
+        changes += _sync_service_account(admin, path, client.user, lookup or Lookup(admin))
     if missing_scopes:  # last, so that everything else is synced
         raise KeycloakError(f"client scopes are missing in the realm: {' '.join(missing_scopes)}")
     return changes
@@ -340,9 +379,9 @@ def _sync_role_scope(admin, path, container):
     return [f"roles in scope: {' '.join(sorted(role['name'] for role in missing))}"]
 
 
-def _sync_service_account(admin, path, user):
+def _sync_service_account(admin, path, user, lookup):
     account = admin.get(f'{path}/service-account-user')
-    return _sync_roles(admin, account['id'], user, Lookup(admin))
+    return _sync_roles(admin, account['id'], user, lookup)
 
 
 def _deleted_suffix(pk):
@@ -384,6 +423,118 @@ def _check_removed(missing, max_removed, name):
                             f'If it is correct: keycloak_sync --max-removed {len(missing)}')
 
 
+# Role profiles: a composite realm role that contains the roles of the applications
+
+def _role_profiles():
+    return RoleProfile.objects.prefetch_related('application_roles__application', 'application_roles__role')
+
+
+def _role_keys(application_roles):
+    return {(str(application_role.application.uuid), application_role.role.name) for application_role in application_roles}
+
+
+def load_role_profiles(admin):
+    roles = {}
+    for role in admin.get('/roles', briefRepresentation='false'):
+        uuid = role.get('attributes', {}).get(ROLE_PROFILE_MARKER, [None])[0]
+        if uuid:
+            roles[uuid] = {'id': role['id'], 'name': role['name']}
+    return roles
+
+
+def sync_role_profiles(admin, lookup, max_removed=MAX_REMOVED):
+    """The applications have to be synced before."""
+    changes = []
+    current = lookup.role_profiles
+    names = dict(RoleProfile.objects.values_list('pk', 'name'))
+    uuids = {uuid.hex for uuid in RoleProfile.objects.values_list('uuid', flat=True)}
+    removed = current.keys() - uuids
+    if len(removed) <= max_removed:
+        for uuid in sorted(removed):
+            # That also takes the role from the users.
+            admin.realm('DELETE', f"/roles-by-id/{current[uuid]['id']}")
+            changes.append(f"role {current.pop(uuid)['name']} removed")
+
+    # In the SSO two role profiles can have the same name, in Keycloak not.
+    count = Counter(names.values())
+    for pk in names:
+        # Read again: with data from the start a role would come back that was removed and synced in the meantime.
+        profile = _role_profiles().filter(pk=pk).first()
+        if profile is None:
+            continue
+        uuid = profile.uuid.hex
+        name = ROLE_PROFILE_PREFIX + (_unique_name(profile.name, uuid) if count[profile.name] > 1 else profile.name)
+        try:
+            changes += _sync_role_profile(admin, lookup, uuid, name, profile)
+        except KeycloakNotReachable:
+            raise
+        except KeycloakError as e:  # the others still have to be synced
+            changes.append(f'WARNING role {name}: {e}')
+    # last, so that everything else is synced
+    _check_removed(current.keys() & removed, max_removed, 'role profiles')
+    return changes
+
+
+def _sync_role_profile(admin, lookup, uuid, name, profile):
+    changes = []
+    current = lookup.role_profiles
+    representation = {'name': name, 'description': 'Role profile', 'attributes': {ROLE_PROFILE_MARKER: [uuid]}}
+    if uuid not in current:
+        _release_role_name(admin, current, name)
+        admin.realm('POST', '/roles', json=representation)
+        # The answer has no id, and a name can contain characters that don't work in a path.
+        current[uuid] = load_role_profiles(admin)[uuid]
+        changes.append(f'role {name} created')
+
+    # before the name: a name that Keycloak refuses must not prevent that a role is taken away
+    changes += _sync_profile_roles(admin, lookup, uuid, name, profile)
+    if current[uuid]['name'] != name:
+        _release_role_name(admin, current, name)
+        try:
+            admin.realm('PUT', f"/roles-by-id/{current[uuid]['id']}", json=representation)
+        except KeycloakNotReachable:
+            raise
+        except KeycloakError as e:
+            return changes + [f"WARNING role {current[uuid]['name']} was not renamed to {name}: {e}"]
+        changes.append(f"role {current[uuid]['name']} renamed to {name}")
+        current[uuid]['name'] = name
+    return changes
+
+
+def _sync_profile_roles(admin, lookup, uuid, name, profile):
+    changes = []
+    path = f"/roles-by-id/{lookup.role_profiles[uuid]['id']}/composites"
+    current_roles = lookup.get_profile_roles(uuid)
+    wanted = _role_keys(profile.application_roles.all())
+    added = {}
+    for application_uuid, role_name in sorted(wanted - current_roles.keys()):
+        application = lookup.get_application(application_uuid)
+        if application and role_name in application['roles']:
+            added[application_uuid, role_name] = application['roles'][role_name]
+        else:
+            changes.append(f'WARNING role {application_uuid}/{role_name} is missing in Keycloak')
+    removed = {key: current_roles[key] for key in sorted(current_roles.keys() - wanted)}
+    if added:
+        admin.realm('POST', path, json=list(added.values()))
+        current_roles.update(added)
+        changes.append(f"{name}: roles added: {', '.join(role for _, role in added)}")
+    if removed:
+        admin.realm('DELETE', path, json=list(removed.values()))
+        for key in removed:
+            del current_roles[key]
+        changes.append(f"{name}: roles removed: {', '.join(role for _, role in removed)}")
+    return changes
+
+
+def _release_role_name(admin, current, name):
+    """If another role profile still has the name (e.g. two have swapped their names), it gets a temporary one until its own sync."""
+    for uuid, role in current.items():
+        if role['name'] == name:
+            role['name'] = _unique_name(name, uuid)
+            admin.realm('PUT', f"/roles-by-id/{role['id']}", json={
+                'name': role['name'], 'description': 'Role profile', 'attributes': {ROLE_PROFILE_MARKER: [uuid]}})
+
+
 # Centers: country > region (if there is one) > center
 
 def load_groups(admin):
@@ -396,7 +547,7 @@ def load_groups(admin):
         for group in list(_pages(admin, f'/groups/{parent}/children', briefRepresentation='false')):
             uuid = _get_group_uuid(group)
             if uuid:
-                groups[uuid] = {'id': group['id'], 'name': group['name'], 'parent': parent}
+                groups[uuid] = {'id': group['id'], 'name': group['name'], 'parent': parent, 'attributes': group['attributes']}
             if group.get('subGroupCount', 0):
                 load_children(group['id'])
 
@@ -410,32 +561,34 @@ def _get_group_uuid(group):
 
 def _get_wanted_groups():
     """
-    [(uuid hex, name, uuid hex of the parent or None)], parents first. A center without a region is directly below its
+    [(uuid hex, name, uuid hex of the parent or None, attributes)], parents first. A center without a region is directly below its
     country, one without a country directly below CENTERS_GROUP. Only what is active, and not what is managed externally.
     """
     organisations = list(Organisation.objects.filter(**SYNCED_CENTERS)
                          .select_related('admin_region', 'organisation_country').order_by('pk'))
     regions = {r.pk: r for r in AdminRegion.objects.filter(is_active=True).select_related('organisation_country')}
-    countries = {c.pk: c for c in OrganisationCountry.objects.filter(is_active=True, association__is_external=False)}
+    countries = {c.pk: c for c in OrganisationCountry.objects.filter(is_active=True, association__is_external=False).select_related('country')}
 
     def country_uuid(pk):
         return countries[pk].uuid.hex if pk in countries else None
 
-    wanted = [(country.uuid.hex, str(country), None) for country in countries.values()]
-    wanted += [(region.uuid.hex, region.name, country_uuid(region.organisation_country_id)) for region in regions.values()
-               if region.organisation_country_id in countries]
+    wanted = [(country.uuid.hex, str(country), None, {COUNTRY_ATTRIBUTE: [country.country.iso2_code]})
+              for country in countries.values()]
+    wanted += [(region.uuid.hex, region.name, country_uuid(region.organisation_country_id), {REGION_ATTRIBUTE: [str(region.uuid)]})
+               for region in regions.values() if region.organisation_country_id in countries]
     for organisation in organisations:
         region = regions.get(organisation.admin_region_id)
         if region and region.organisation_country_id in countries:
             parent = region.uuid.hex
         else:
             parent = country_uuid(organisation.organisation_country_id)
-        wanted.append((organisation.uuid.hex, organisation.name, parent))
+        wanted.append((organisation.uuid.hex, organisation.name, parent, {CENTER_ATTRIBUTE: [str(organisation.uuid)]}))
 
     # Keycloak does not allow two groups with the same name below the same parent, the SSO does. All of them get the suffix,
     # not only the later ones, so that nobody takes the one without a suffix for the only one.
-    siblings = Counter((parent, name) for _, name, parent in wanted)
-    return [(uuid, _unique_name(name, uuid) if siblings[parent, name] > 1 else name, parent) for uuid, name, parent in wanted]
+    siblings = Counter((parent, name) for _, name, parent, _ in wanted)
+    return [(uuid, _unique_name(name, uuid) if siblings[parent, name] > 1 else name, parent, attributes)
+            for uuid, name, parent, attributes in wanted]
 
 
 def _unique_name(name, uuid):
@@ -446,15 +599,15 @@ def sync_groups(admin, max_removed=MAX_REMOVED):
     changes = []
     root_id, groups = load_groups(admin)
     wanted = _get_wanted_groups()
-    removed = groups.keys() - {uuid for uuid, _, _ in wanted}
-    _release_names(admin, groups, removed, {name for _, name, _ in wanted})
-    for uuid, name, parent_uuid in wanted:
+    removed = groups.keys() - {uuid for uuid, _, _, _ in wanted}
+    _release_names(admin, groups, removed, {name for _, name, _, _ in wanted})
+    for uuid, name, parent_uuid, attributes in wanted:
         if parent_uuid and parent_uuid not in groups:
             changes.append(f'WARNING group {name} was not created, its parent is missing')
             continue
         parent = groups[parent_uuid]['id'] if parent_uuid else root_id
         try:
-            changes += _sync_group(admin, groups, uuid, name, parent)
+            changes += _sync_group(admin, groups, uuid, name, parent, attributes)
         except KeycloakNotReachable:
             raise
         except KeycloakError as e:  # e.g. a name that another group still has
@@ -489,13 +642,14 @@ def _release_names(admin, groups, removed, wanted_names):
             group['name'] = name
 
 
-def _sync_group(admin, groups, uuid, name, parent):
+def _sync_group(admin, groups, uuid, name, parent, attributes):
     changes = []
     group = groups.get(uuid)
-    representation = {'name': name, 'attributes': {GROUP_MARKER: [uuid]}}
+    attributes = {GROUP_MARKER: [uuid], **attributes}
+    representation = {'name': name, 'attributes': attributes}
     if group is None:
         pk = _created_id(admin.realm('POST', f'/groups/{parent}/children', json=representation))
-        groups[uuid] = {'id': pk, 'name': name, 'parent': parent}
+        groups[uuid] = {'id': pk, 'name': name, 'parent': parent, 'attributes': attributes}
         return [f'group {name} created']
     if group['name'] != name and group['parent'] != parent:
         # The new name may be taken below the old parent and the old name below the new parent.
@@ -510,6 +664,10 @@ def _sync_group(admin, groups, uuid, name, parent):
     if group['parent'] != parent:
         _move_group(admin, group, name, parent)
         changes.append(f'group {name} moved')
+    if _differs(group['attributes'], attributes):
+        admin.realm('PUT', f"/groups/{group['id']}", json=representation)
+        changes.append(f'group {name} updated')
+        group['attributes'] = attributes
     return changes
 
 
@@ -521,6 +679,37 @@ def _move_group(admin, group, name, parent):
 
 # Users
 
+def user_attributes(user):
+    """
+    The names are those that the scopes profile, address and phone of Keycloak expect, and the values are the same as at the
+    userinfo endpoint of the SSO. An empty list removes a value that was deleted in the SSO.
+    """
+    address = get_address_claim(user) or {}
+    values = {
+        'gender': OIDC_GENDER.get(user.gender),
+        'birthdate': user.dob.isoformat() if user.dob else None,
+        'website': user.homepage,
+        'picture': urljoin(get_base_url(), user.picture.url) if user.picture else None,
+        'zoneinfo': user.timezone,
+        'phoneNumber': get_phone_number(user),
+        'street': address.get('street_address'),
+        'locality': address.get('locality'),
+        'region': address.get('region'),
+        'postal_code': address.get('postal_code'),
+        'country': address.get('country'),
+        'formatted': address.get('formatted'),
+        'is_center': str(user.is_center).lower(),
+        'is_subscriber': str(user.is_subscriber).lower(),
+    }
+    values.update(dict.fromkeys(settings.SSO_KEYCLOAK_USER_ATTRIBUTES))
+    values.update(user.userattribute_set.filter(name__in=settings.SSO_KEYCLOAK_USER_ATTRIBUTES).values_list('name', 'value'))
+    attributes = {name: [value] if value else [] for name, value in values.items()}
+    if user.language:
+        # Keycloak saves the language here that the user has chosen on its pages. It stays if there is none in the SSO.
+        attributes['locale'] = [user.language]
+    return attributes
+
+
 def user_representation(user):
     email = user.primary_email()
     return {
@@ -530,7 +719,8 @@ def user_representation(user):
         'firstName': user.first_name,
         'lastName': user.last_name,
         'enabled': user.is_active,
-        'attributes': {USER_MARKER: ['true']},
+        # the marker last, so that no other attribute can replace it
+        'attributes': {**user_attributes(user), USER_MARKER: ['true']},
     }
 
 
@@ -567,12 +757,9 @@ def is_second_factor_required(user):
 
 
 def get_wanted_roles(user):
-    wanted = defaultdict(set)
-    # not get_applicationroles(): it is memoized on the user and would hide a change
-    roles = ApplicationRole.objects.filter(id__in=get_applicationrole_ids(user.id)).select_related('application', 'role')
-    for application_role in roles:
-        wanted[str(application_role.application.uuid)].add(application_role.role.name)
-    return wanted
+    """(roles that were given individually, {uuid hex of the role profile: role profile}), a role is (uuid of the application, name)"""
+    direct = _role_keys(ApplicationRole.objects.filter(user=user).select_related('application', 'role'))
+    return direct, {profile.uuid.hex: profile for profile in _role_profiles().filter(user=user)}
 
 
 def sync_user(admin, user, lookup):
@@ -665,11 +852,55 @@ def users_with_ended_sessions():
 def _sync_roles(admin, user_id, user, lookup):
     """user_id is the user in Keycloak: for a service account it is not the id of the user in the SSO."""
     changes = []
-    mappings = admin.get(f'/users/{user_id}/role-mappings').get('clientMappings', {})
+    direct, profiles = get_wanted_roles(user)
+    mappings = admin.get(f'/users/{user_id}/role-mappings')
+    realm_role_ids = {role['id'] for role in mappings.get('realmMappings', [])}
+    current_profiles = {uuid for uuid, role in lookup.role_profiles.items() if role['id'] in realm_role_ids}
+    for uuid in sorted(profiles.keys() - lookup.role_profiles.keys()):
+        changes.append(f'WARNING role profile {profiles[uuid].name} is missing in Keycloak')
+
+    # What a role profile in Keycloak does not contain (yet) is given to the user directly, so that nobody loses a role
+    # because of a role profile that could not be synced.
+    available = profiles.keys() & lookup.role_profiles.keys()
+    in_profiles = {key for profile in profiles.values() for key in _role_keys(profile.application_roles.all())}
+    in_keycloak = {key for uuid in available for key in lookup.get_profile_roles(uuid)}
+    wanted = direct | (in_profiles - in_keycloak)
+
+    # The new role profiles first and the old ones last: no role is missing in between.
+    changes += _change_role_profiles(admin, 'POST', user_id, lookup, available - current_profiles)
+    changes += _sync_direct_roles(admin, user_id, wanted, mappings.get('clientMappings', {}), lookup)
+    changes += _change_role_profiles(admin, 'DELETE', user_id, lookup, current_profiles - available)
+    return changes
+
+
+def _change_role_profiles(admin, method, user_id, lookup, uuids):
+    def send():
+        roles = sorted((lookup.role_profiles[uuid] for uuid in uuids if uuid in lookup.role_profiles), key=lambda role: role['name'])
+        if roles:
+            admin.realm(method, f'/users/{user_id}/role-mappings/realm', json=roles)
+        return roles
+
+    try:
+        roles = send()
+    except KeycloakError as e:
+        if e.status_code != 404:
+            raise
+        # Keycloak looks for the name. A role profile was renamed or deleted since the start of a full sync.
+        lookup.reload_role_profiles()
+        roles = send()
+    if not roles:
+        return []
+    return [f"role profiles {'added' if method == 'POST' else 'removed'}: {', '.join(role['name'] for role in roles)}"]
+
+
+def _sync_direct_roles(admin, user_id, wanted, mappings, lookup):
+    changes = []
     # Roles of other clients don't belong to the SSO.
     current_roles = {mapping['id']: {role['name'] for role in mapping['mappings']} for mapping in mappings.values()
                      if lookup.get_application(mapping['id'])}
-    wanted_roles = get_wanted_roles(user)
+    wanted_roles = defaultdict(set)
+    for uuid, name in wanted:
+        wanted_roles[uuid].add(name)
     for uuid in sorted(wanted_roles.keys() | current_roles.keys()):
         wanted, current = wanted_roles.get(uuid, set()), current_roles.get(uuid, set())
         if wanted == current:
@@ -759,20 +990,28 @@ def send_password_email(admin, user):
                 params={'client_id': settings.SSO_KEYCLOAK_CLIENT_ID, 'lifespan': settings.PASSWORD_RESET_TIMEOUT})
 
 
+def _has_profile_data(user):
+    return bool(user.get('attributes', {}).keys() - {USER_MARKER})
+
+
 def disable_user(admin, uuid):
-    """A user that was deleted in the SSO"""
+    """A user that was deleted in the SSO. The attributes with the personal data (address, phone number, ...) are deleted."""
     current = admin.get_or_none(f'/users/{uuid}')
-    if current is None or not current['enabled'] or current.get('attributes', {}).get(USER_MARKER) != ['true']:
+    if current is None or current.get('attributes', {}).get(USER_MARKER) != ['true']:
         return []
-    admin.realm('PUT', f'/users/{uuid}', json={**current, 'enabled': False})
+    if not current['enabled'] and not _has_profile_data(current):
+        return []
+    admin.realm('PUT', f'/users/{uuid}', json={**current, 'enabled': False, 'attributes': {USER_MARKER: ['true']}})
     _end_sessions(admin, uuid)
-    return [f'user {uuid} disabled, it does not exist in the SSO']
+    return [f'user {uuid} disabled and profile data deleted, it does not exist in the SSO']
 
 
 def disable_missing_users(admin, max_removed=MAX_REMOVED):
     # Keycloak first: what is created in the meantime must not look like deleted
-    managed = [user['id'] for user in _pages(admin, '/users', q=f'{USER_MARKER}:true', enabled='true')]
+    managed = {user['id']: user['enabled'] for user in _pages(admin, '/users', q=f'{USER_MARKER}:true')
+               if user['enabled'] or _has_profile_data(user)}
     uuids = {str(uuid) for uuid in get_user_model().objects.values_list('uuid', flat=True)}
     missing = [uuid for uuid in managed if uuid not in uuids]
-    _check_removed(missing, max_removed, 'users')
+    # Not those that were already disabled: the SSO deletes many inactive accounts at once.
+    _check_removed([uuid for uuid in missing if managed[uuid]], max_removed, 'users')
     return [change for uuid in missing for change in disable_user(admin, uuid)]

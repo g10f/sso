@@ -4,7 +4,8 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.urls import reverse
 from sso.keycloak.client import ADMIN_SCOPE, API_SCOPES, KeycloakAdmin, KeycloakError, _send
-from sso.keycloak.sync import SECOND_FACTOR_ROLE
+from sso.keycloak.sync import (
+    CENTER_ATTRIBUTE, COUNTRY_ATTRIBUTE, CREDENTIALS_ATTRIBUTE, MEMBERSHIP_SCOPE, REGION_ATTRIBUTE, SECOND_FACTOR_ROLE, USER_MARKER)
 from sso.utils.url import get_base_url
 
 SERVICE_ACCOUNT_ROLES = ['manage-users', 'manage-clients', 'manage-realm', 'view-users', 'view-clients', 'view-realm']
@@ -13,7 +14,7 @@ FLOW = 'browser with second factor'
 
 class Command(BaseCommand):
     help = 'Creates a new realm for tests: login flow with a second factor, user profile, the client of ' \
-           'the SSO and the scopes for its API. Needs KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD in the environment. Never changes an existing realm.'
+           'the SSO, the scopes for its API and the scope for the center of the user. Needs KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD in the environment. Never changes an existing realm.'
 
     def handle(self, *args, **options):
         if not settings.SSO_KEYCLOAK_URL or not settings.SSO_KEYCLOAK_CLIENT_SECRET:
@@ -35,6 +36,7 @@ class Command(BaseCommand):
             self.create_reset_flow()
             self.create_sso_client()
             self.create_api_scopes()
+            self.create_membership_scope()
         except KeycloakError as e:
             raise CommandError(str(e))
         self.stdout.write(self.style.SUCCESS(f'Realm {settings.SSO_KEYCLOAK_REALM} created.'))
@@ -56,11 +58,16 @@ class Command(BaseCommand):
 
     def create_user_profile(self):
         # The SSO is the source of these values: it can change them (the username because of editUsernameAllowed), users can
-        # only see them. And nothing is required, so that an incomplete profile doesn't stop the login
-        permissions = {'view': ['admin', 'user'], 'edit': ['admin']}
-        names = ['username', 'email', 'firstName', 'lastName']
+        # only see them. No rules and nothing required: they would also apply to the sync, and an incomplete profile must not
+        # stop the login.
+        names = ['username', 'email', 'firstName', 'lastName', 'gender', 'birthdate', 'phoneNumber', 'street', 'postal_code',
+                 'locality', 'region', 'country', 'website', 'zoneinfo', 'picture', 'is_subscriber',
+                 *settings.SSO_KEYCLOAK_USER_ATTRIBUTES]
+        internal_names = ['formatted', 'is_center', USER_MARKER, CREDENTIALS_ATTRIBUTE]
         self.admin.realm('PUT', '/users/profile', json={
-            'attributes': [{'name': name, 'displayName': '${%s}' % name, 'permissions': permissions} for name in names],
+            'attributes': [{'name': name, 'displayName': name, 'permissions': {'view': view, 'edit': ['admin']}}
+                           for view, group in ((['admin', 'user'], names), (['admin'], internal_names)) for name in group],
+            # An attribute that is missing here is not lost, but only administrators can see it.
             'unmanagedAttributePolicy': 'ADMIN_EDIT'})
 
     def create_browser_flow(self):
@@ -169,3 +176,15 @@ class Command(BaseCommand):
                     'name': 'audience of the SSO API', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper',
                     'config': {'included.client.audience': settings.SSO_KEYCLOAK_CLIENT_ID, 'access.token.claim': 'true',
                                'id.token.claim': 'false'}}]})
+
+    def create_membership_scope(self):
+        """Every client gets it. The center and what is above it come from the groups, the mapper also reads their attributes."""
+        claims = [('center', CENTER_ATTRIBUTE, 'String'), ('region', REGION_ATTRIBUTE, 'String'),
+                  ('country', COUNTRY_ATTRIBUTE, 'String'), ('is_subscriber', 'is_subscriber', 'boolean')]
+        self.admin.realm('POST', '/client-scopes', json={
+            'name': MEMBERSHIP_SCOPE, 'protocol': 'openid-connect',
+            'attributes': {'include.in.token.scope': 'false', 'display.on.consent.screen': 'false'},
+            'protocolMappers': [{
+                'name': claim, 'protocol': 'openid-connect', 'protocolMapper': 'oidc-usermodel-attribute-mapper',
+                'config': {'user.attribute': attribute, 'claim.name': claim, 'jsonType.label': json_type, 'id.token.claim': 'true',
+                           'access.token.claim': 'true', 'userinfo.token.claim': 'true'}} for claim, attribute, json_type in claims]})

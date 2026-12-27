@@ -251,6 +251,7 @@ loaded if present and can override anything.
 | `SSO_KEYCLOAK_REALM` | `sso` | Name of the realm |
 | `SSO_KEYCLOAK_CLIENT_ID` | `sso` | Client of the SSO in the realm, for the login and as service account for the sync |
 | `SSO_KEYCLOAK_CLIENT_SECRET` | – | Secret of this client |
+| `SSO_KEYCLOAK_USER_ATTRIBUTES` | – | Names of additional user attributes (`UserAttribute`) that are copied to Keycloak, separated by commas. After a name is removed here, the values that were already copied stay in Keycloak and are not updated any more. |
 | `SSO_DEVICE_AUTHORIZATION_GRANT` | `False` | Feature flag for the OAuth2 Device Authorization Grant (RFC 8628) for clients without a browser or keyboard (TVs, CLIs). In addition, each client must be allowed to use it ("device authorization grant" in the client admin, public `native` clients only). Work in progress: when disabled, the `device_authorization` and `device` endpoints return 404 and the token endpoint rejects the grant type. |
 | `SSO_RECAPTCHA_ENABLED` | `True` | Enable reCAPTCHA on registration |
 | `RECAPTCHA_PUBLIC_KEY` / `RECAPTCHA_PRIVATE_KEY` | *(Google test keys)* | reCAPTCHA keys – set your own |
@@ -306,6 +307,18 @@ the client with the roles, and its attribute `sso.application` is the applicatio
 such mapper. The assignment is made in the SSO ("application" of the client); the sync updates the mapper when it changes or when
 the application gets a new title. It recognizes its clients by the two attributes and leaves all others alone. The attributes are
 available through the admin API of Keycloak (`GET /admin/realms/<realm>/clients/<internal ID>`).
+
+What else the sync writes for the tokens of Keycloak:
+
+| Object in the SSO | In Keycloak |
+| --- | --- |
+| User | Attributes for the standard scopes `profile`, `address` and `phone`, with the same values as at the userinfo endpoint of the SSO: one address and one phone number, the primary one if there is one. Also `is_center`, `is_subscriber` and the attributes in `SSO_KEYCLOAK_USER_ATTRIBUTES`. |
+| Role profile | Realm role `profile: <name>` that contains the roles of the applications (composite role). Users get this role, and directly only the roles that were given to them individually. A role that is still missing in the role profile in Keycloak is given directly until it is there. |
+| Center, region, country | Groups with the attributes `center_uuid`, `region_uuid` and `country_code` (ISO code). A user in the group of a center also gets the values of the groups above it. |
+| Application | Address, order and "global navigation" at the client with the roles: base URL, `sso.order`, `sso.navigation`. A mapper can build a menu of the applications from it. |
+
+Every client gets the client scope `membership`, the realm must have it before the sync runs. Its mappers turn these attributes into
+claims like `center`, `region` and `country`, see `keycloak_setup`.
 
 As soon as `SSO_KEYCLOAK_URL` is set, the API of the SSO (`/api/`) also accepts access tokens of Keycloak. The client has to ask for at least one of the scopes `role`, `picture`
 or `users`, only then the SSO is in the audience of the token. It needs the scope in the SSO as well, and the permissions of the

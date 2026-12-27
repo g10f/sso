@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from base64 import b32encode
-from datetime import timedelta
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO, StringIO
 from unittest import skipUnless
@@ -52,7 +52,7 @@ from l10n.models import Country
 from sso.accounts.email import send_account_created_email
 from sso.accounts.forms.application import ClientForm
 from sso.accounts.models import Application, ApplicationRole, Role, RoleProfile
-from sso.accounts.models.user_data import Membership
+from sso.accounts.models.user_data import Membership, UserAddress, UserAttribute, UserPhoneNumber
 from sso.auth import KEYCLOAK_EXPIRES_KEY, KEYCLOAK_SID_KEY, SESSION_AUTH_DATE, get_session_auth_hash
 from sso.admin import sso_admin_site
 from sso.auth.middleware import OTPMiddleware
@@ -63,7 +63,7 @@ from sso.keycloak.account import security_page
 from sso.keycloak.client import LOGOUT_EVENT, KeycloakAdmin, KeycloakError, _JWKClient, _send, endpoint, realm_url
 from sso.keycloak.management.commands.keycloak_setup import Command as SetupCommand
 from sso.keycloak.models import EndedSession
-from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_user
+from sso.keycloak.sync import Lookup, sync_application, sync_client, sync_groups, sync_role_profiles, sync_user
 from sso.oauth2.keys import clear_cache
 from sso.oauth2.models import Client, RefreshToken
 from sso.oauth2.oidc_request_validator import OIDCRequestValidator
@@ -767,15 +767,21 @@ class OnSaveTests(TestCase):
                                                           role=Role.objects.create(name='r'))
         self.get_changed_users()
         profile.application_roles.add(application_role)
+        self.assertTrue(on_save.changes.role_profiles)
         self.assertEqual(self.get_changed_users(), {self.user.pk})
+        self.assertFalse(on_save.changes.role_profiles)
         application_role.roleprofile_set.remove(profile)
         self.assertEqual(self.get_changed_users(), {self.user.pk})
         device = TOTPDevice.objects.create(user=self.user, name='x', key='00')
         self.assertEqual(self.get_changed_users(), {self.user.pk})
         device.delete()
         self.assertEqual(self.get_changed_users(), {self.user.pk})
+        UserAttribute.objects.create(user=self.user, name='x', value='y')
+        self.assertEqual(self.get_changed_users(), {self.user.pk})
         self.user.save(update_fields=['last_login'])
         self.assertEqual(self.get_changed_users(), set())
+        profile.save()
+        self.assertTrue(on_save.changes.role_profiles)
 
     def test_switched_off(self):
         for is_enabled in (False, True):
@@ -1001,6 +1007,32 @@ class KeycloakTests(TestCase):
         roles = self.admin.get(f'/users/{self.user.uuid}/role-mappings/clients/'
                                f"{self.admin.get('/clients', clientId='account')[0]['id']}/composite")
         self.assertIn('manage-account', [role['name'] for role in roles])
+
+    def test_user_can_see_but_not_change_the_profile(self):
+        UserPhoneNumber.objects.create(user=self.user, phone_type='home', phone='+49 1', primary=True)
+        self.sync(self.user)
+        # every attribute of the sync is declared (the language is an attribute of Keycloak itself)
+        declared = {attribute['name'] for attribute in self.admin.get('/users/profile')['attributes']}
+        self.assertEqual(sync.user_representation(self.user)['attributes'].keys() - declared - {'locale'}, set())
+
+        # the account console: a public client of Keycloak
+        client = self.admin.get('/clients', clientId='account-console')[0]
+        redirect_uri = f"{realm_url()}/account/"
+        params = {'client_id': client['clientId'], 'response_type': 'code', 'scope': 'openid', 'redirect_uri': redirect_uri,
+                  'code_challenge': 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', 'code_challenge_method': 'S256'}
+        response = self.submit_password(self.browser.get(f"{endpoint('auth')}?{urlencode(params)}"), self.user)
+        code = parse_qs(urlsplit(response.headers['Location']).query)['code'][0]
+        # the verifier belongs to the challenge above, both are the example of RFC 7636
+        token = _send('POST', endpoint('token'), data={
+            'grant_type': 'authorization_code', 'code': code, 'redirect_uri': redirect_uri, 'client_id': client['clientId'],
+            'code_verifier': 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'}).json()['access_token']
+        headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/json'}
+        account = _send('GET', redirect_uri, headers=headers).json()
+        self.assertEqual(account['attributes']['phoneNumber'], ['+49 1'])
+        self.assertFalse(account['attributes'].keys() & {'is_center', 'sso_managed', 'sso_credentials'})
+        account['attributes']['phoneNumber'] = ['+49 2']
+        requests.post(redirect_uri, json=account, headers=headers, timeout=10)
+        self.assertEqual(self.admin.get(f'/users/{self.user.uuid}')['attributes']['phoneNumber'], ['+49 1'])
 
     @override_settings(SSO_ADMIN_MFA_REQUIRED=True)
     def test_new_admin_has_to_set_up_a_second_factor(self):
@@ -1376,21 +1408,205 @@ class KeycloakTests(TestCase):
         sync_application(self.admin, application)
         self.assertEqual(sync_application(self.admin, application), [])
 
-        profile = RoleProfile.objects.create(name='profile')
-        profile.application_roles.add(roles[0])
+        profile = self.create_role_profile(roles[0])
+        name = f'profile: {profile.name}'
         self.user.role_profiles.add(profile)
-        self.assertEqual(self.sync(self.user), ['user created with 1 credentials', f'roles added: {roles[0].role.name}'])
+        # Not in Keycloak yet: the user gets the role directly.
+        self.assertEqual(self.sync(self.user), ['user created with 1 credentials', f'WARNING role profile {profile.name} is missing in Keycloak',
+                                                f'roles added: {roles[0].role.name}'])
+        self.assertEqual(self.sync_role_profiles(), [f'role {name} created', f'{name}: roles added: {roles[0].role.name}'])
+        self.assertEqual(self.sync_role_profiles(), [])
+        self.assertEqual(self.sync(self.user), [f'role profiles added: {name}', f'roles removed: {roles[0].role.name}'])
+        self.assertEqual(self.get_roles(), {roles[0].role.name})
         self.assertEqual(self.admin.get(f'/users/{self.user.uuid}')['id'], str(self.user.uuid))
         self.assertEqual(self.sync(self.user), [])
 
-        # a change of the profile reaches the user, although the user itself is not modified
+        # a change of the profile reaches the user, although the user itself is not synced
         profile.application_roles.set([roles[1]])
-        self.assertEqual(self.sync(self.user), [f'roles added: {roles[1].role.name}', f'roles removed: {roles[0].role.name}'])
+        self.assertEqual(self.sync_role_profiles(), [f'{name}: roles added: {roles[1].role.name}', f'{name}: roles removed: {roles[0].role.name}'])
+        self.assertEqual(self.get_roles(), {roles[1].role.name})
+        self.assertEqual(self.sync(self.user), [])
+
+        # given individually as well: stays when the user loses the profile
+        self.user.application_roles.add(roles[1])
+        self.assertEqual(self.sync(self.user), [f'roles added: {roles[1].role.name}'])
+        self.user.role_profiles.clear()
+        self.assertEqual(self.sync(self.user), [f'role profiles removed: {name}'])
+        self.assertEqual(self.get_roles(), {roles[1].role.name})
+        self.user.role_profiles.add(profile)
+        self.sync(self.user)
 
         # deleted in the SSO: gone in Keycloak and with it from the user
         roles[1].delete()
         self.assertEqual(sync_application(self.admin, application), [f'role {roles[1].role.name} removed'])
+        self.assertEqual(self.sync_role_profiles() + self.sync(self.user), [])
+        self.assertEqual(self.get_roles(), set())
+
+    def create_role_profile(self, *application_roles, name=None):
+        profile = RoleProfile.objects.create(name=name or uuid4().hex)
+        profile.application_roles.set(application_roles)
+        return profile
+
+    def sync_role_profiles(self, **kwargs):
+        return sync_role_profiles(self.admin, Lookup(self.admin), **{'max_removed': 100, **kwargs})
+
+    def remove_groups(self):
+        """The other tests count the groups."""
+        self.admin.realm('DELETE', f'/groups/{sync.load_groups(self.admin)[0]}')
+
+    def get_roles(self):
+        """Names of all roles of self.user for applications, also those that come from a role profile"""
+        path = f'/users/{self.user.uuid}/role-mappings/clients'
+        return {role['name'] for application in Application.objects.all() if self.admin.get_or_none(f'/clients/{application.uuid}')
+                for role in self.admin.get(f'{path}/{application.uuid}/composite')}
+
+    def test_role_profiles(self):
+        application = self.create_shop()[0]
+        application_role = application.applicationrole_set.get()
+        first, second = self.create_role_profile(application_role, name='First / A'), self.create_role_profile(name='Second')
+        # the application is missing in Keycloak: a warning, and the role is given as soon as it is there
+        changes = self.sync_role_profiles()
+        self.assertIn(f'WARNING role {application.uuid}/Admin is missing in Keycloak', changes)
+        sync_application(self.admin, application)
+        self.assertEqual(self.sync_role_profiles(), ['profile: First / A: roles added: Admin'])
+
+        self.user.role_profiles.add(first)
+        self.sync(self.user)
+        ids = {uuid: role['id'] for uuid, role in Lookup(self.admin).role_profiles.items()}
+
+        # swapped names, the users keep their roles
+        RoleProfile.objects.filter(pk=first.pk).update(name='Second')
+        RoleProfile.objects.filter(pk=second.pk).update(name='First / A')
+        self.sync_role_profiles()
+        self.assertEqual(self.sync_role_profiles() + self.sync(self.user), [])
+        roles = Lookup(self.admin).role_profiles
+        self.assertEqual({uuid: role['id'] for uuid, role in roles.items()}, ids)
+        self.assertEqual([roles[p.uuid.hex]['name'] for p in (first, second)], ['profile: Second', 'profile: First / A'])
+
+        # two with the same name
+        RoleProfile.objects.filter(pk=second.pk).update(name='Second')
+        self.sync_role_profiles()
+        roles = Lookup(self.admin).role_profiles
+        self.assertEqual({roles[p.uuid.hex]['name'] for p in (first, second)}, {f'profile: Second ({p.uuid.hex[:8]})' for p in (first, second)})
+
+        # Roles that an administrator has added in the console stay. Realm roles without the marker are not touched.
+        foreign = uuid4().hex
+        self.admin.realm('POST', '/roles', json={'name': foreign})
+        role = self.admin.get(f'/roles/{foreign}')
+        self.admin.realm('POST', f"/roles-by-id/{ids[first.uuid.hex]}/composites", json=[role])
+        self.assertEqual(self.sync_role_profiles(), [])
+        self.assertIn(foreign, [r['name'] for r in self.admin.get(f"/roles-by-id/{ids[first.uuid.hex]}/composites")])
+
+        # A name that Keycloak refuses, or too many deleted ones: the role is taken away nevertheless.
+        self.admin.realm('POST', '/roles', json={'name': 'profile: taken'})
+        RoleProfile.objects.filter(pk=first.pk).update(name='taken')
+        first.application_roles.clear()
+        changes = self.sync_role_profiles()
+        self.assertTrue(any(change.startswith('WARNING') and 'was not renamed' in change for change in changes), changes)
+        self.assertEqual(self.get_roles(), set())
+        RoleProfile.objects.filter(pk=first.pk).update(name='First')
+        self.sync_role_profiles()
+
+        # renamed since the start of a full sync: Keycloak looks for the name of the role
+        lookup = Lookup(self.admin)
+        self.assertIn(second.uuid.hex, lookup.role_profiles)
+        RoleProfile.objects.filter(pk=second.pk).update(name='Renamed')
+        self.sync_role_profiles()
+        self.user.role_profiles.add(second)
+        self.assertEqual(sync_user(self.admin, self.user, lookup), ['role profiles added: profile: Renamed'])
+
+        third = self.create_role_profile(application_role)
+        self.sync_role_profiles()
+        third.application_roles.clear()
+        RoleProfile.objects.filter(pk__in=[first.pk, second.pk]).delete()
+        with self.assertRaises(KeycloakError):
+            self.sync_role_profiles(max_removed=1)
+        self.assertEqual(Lookup(self.admin).get_profile_roles(third.uuid.hex), {})
+        self.assertEqual(len(self.sync_role_profiles()), 2)
+        self.assertEqual(self.get_roles(), set())
         self.assertEqual(self.sync(self.user), [])
+        self.assertEqual(self.admin.get(f'/roles/{foreign}')['id'], role['id'])
+
+    @override_settings(SSO_KEYCLOAK_USER_ATTRIBUTES=['member_since'])
+    def test_claims(self):
+        """Everything about the user that a client gets in its tokens. A role profile looks like the single roles."""
+        self.addCleanup(self.remove_groups)
+        association = Association.objects.create(name='a')
+        germany = Country.objects.create(name='A', printable_name='A', iso2_code='XC', iso3_code='XC', continent='EU')
+        country = OrganisationCountry.objects.create(association=association, country=germany)
+        region = AdminRegion.objects.create(name='North', organisation_country=country, slug='north')
+        center = Organisation.objects.create(name='c', association=association, organisation_country=country, admin_region=region)
+        application = Application.objects.create(title=uuid4().hex, url='https://shop.example.com/', order=3)
+        other = Application.objects.create(title=uuid4().hex)
+        roles = [ApplicationRole.objects.create(application=a, role=Role.objects.create(name=uuid4().hex)) for a in (application, other)]
+        client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb', scopes='openid profile address phone')
+
+        user = self.user
+        user.role_profiles.add(self.create_role_profile(*roles))
+        user.gender, user.dob, user.timezone, user.language, user.is_subscriber = 'f', date(1980, 1, 2), 'Europe/Berlin', 'de', True
+        user.homepage, user.picture = 'https://example.com/', 'image/x.png'
+        user.save()
+        Membership.objects.create(user=user, organisation=center, primary=True)
+        UserAttribute.objects.create(user=user, name='member_since', value='2020')
+        UserAttribute.objects.create(user=user, name='internal', value='x')
+        UserAddress.objects.create(user=user, address_type='work', addressee='x', city='Other', country=germany)
+        address = UserAddress.objects.create(user=user, address_type='home', addressee='x', street_address='Street 1', city='City',
+                                             postal_code='123', region='Region', country=germany, primary=True)
+        UserPhoneNumber.objects.create(user=user, phone_type='home', phone='+49 1')
+        UserPhoneNumber.objects.create(user=user, phone_type='mobile', phone='+49 2', primary=True)
+        for item in (application, other):
+            sync_application(self.admin, item)
+        self.sync_role_profiles()
+        sync_client(self.admin, client)
+        sync_groups(self.admin, max_removed=100)
+        self.sync(user)
+        self.assertEqual(self.sync(user), [])
+
+        def get_claims(token='id_token'):
+            return jwt.decode(self.get_access_token(client, 'openid profile address phone')[token], options={'verify_signature': False})
+
+        claims = get_claims()
+        expected = {
+            'center': str(center.uuid), 'region': str(region.uuid), 'country': 'XC', 'is_subscriber': True, 'roles': [roles[0].role.name],
+            'gender': 'female', 'birthdate': '1980-01-02', 'zoneinfo': 'Europe/Berlin', 'locale': 'de', 'website': 'https://example.com/',
+            'phone_number': '+49 2'}
+        self.assertEqual({name: claims.get(name) for name in expected}, expected)
+        self.assertTrue(claims['picture'].startswith('http'), claims['picture'])
+        self.assertEqual({k: v for k, v in claims['address'].items() if k != 'formatted'}, {
+            'street_address': 'Street 1', 'locality': 'City', 'region': 'Region', 'postal_code': '123', 'country': 'XC'})
+        self.assertEqual(get_claims('access_token')['roles'], [roles[0].role.name])
+        attributes = self.admin.get(f'/users/{user.uuid}')['attributes']
+        self.assertEqual((attributes['member_since'], attributes['is_center']), (['2020'], ['false']))
+        self.assertNotIn('internal', attributes)
+        container = self.admin.get(f'/clients/{application.uuid}')
+        self.assertEqual((container['baseUrl'], container['attributes']['sso.order'], container['attributes']['sso.navigation']),
+                         ('https://shop.example.com/', '3', 'true'))
+
+        # deleted in the SSO
+        address.delete()
+        user.useraddress_set.all().delete()
+        user.userphonenumber_set.all().delete()
+        user.userattribute_set.all().delete()
+        user.gender, user.language = '', ''
+        user.save()
+        self.assertEqual(self.sync(user), ['user updated'])
+        self.assertEqual(self.sync(user), [])
+        claims = get_claims()
+        self.assertFalse(claims.keys() & {'gender', 'phone_number'})
+        self.assertFalse(claims.get('address'))
+        self.assertNotIn('member_since', self.admin.get(f'/users/{user.uuid}')['attributes'])
+        self.assertEqual(claims['locale'], 'de')  # the language of the pages of Keycloak stays
+
+    def test_groups_from_before_the_claims(self):
+        """Groups that only have the marker get the other attribute."""
+        self.addCleanup(self.remove_groups)
+        association = Association.objects.create(name='a')
+        center = Organisation.objects.create(name=uuid4().hex, association=association)
+        sync_groups(self.admin, max_removed=100)
+        group = Lookup(self.admin).groups[center.uuid.hex]
+        self.admin.realm('PUT', f"/groups/{group['id']}", json={'name': center.name, 'attributes': {'sso_uuid': [center.uuid.hex]}})
+        self.assertEqual(sync_groups(self.admin), [f'group {center.name} updated'])
+        self.assertEqual(sync_groups(self.admin), [])
 
     def test_client_ids(self):
         title = f'Shop.{uuid4().hex[:8]}'
@@ -1592,11 +1808,15 @@ class KeycloakTests(TestCase):
         other = self.create_user()
         self.sync(other)
         client_id, client_pk, user_id = client.keycloak_client_id, client.uuid, str(self.user.uuid)
+        UserPhoneNumber.objects.create(user=self.user, phone_type='home', phone='+49 1', primary=True)
+        self.assertEqual(self.sync(self.user), ['user updated'])
         client.delete()
         self.user.delete()
         # the realm also has the clients and users of the other tests, which do not exist any more
         self.assertIn(f'client {client_id} disabled, it does not exist in the SSO', sync.disable_missing_clients(self.admin))
-        self.assertIn(f'user {user_id} disabled, it does not exist in the SSO', sync.disable_missing_users(self.admin))
+        self.assertIn(user_id, ' '.join(sync.disable_missing_users(self.admin, max_removed=100)))
+        self.assertEqual(self.admin.get(f'/users/{user_id}')['attributes'], {'sso_managed': ['true']})
+        self.assertEqual(sync.disable_missing_users(self.admin), [])
         self.assertFalse(self.admin.get(f'/clients/{client_pk}')['enabled'])
         self.assertFalse(self.admin.get(f'/users/{user_id}')['enabled'])
         self.assertTrue(self.admin.get(f'/users/{other.uuid}')['enabled'])
@@ -1703,8 +1923,9 @@ class KeycloakTests(TestCase):
         application = Application.objects.create(title=uuid4().hex)
         application_role = ApplicationRole.objects.create(application=application, role=Role.objects.create(name=uuid4().hex))
         client = Client.objects.create(name='c', application=application, redirect_uris='http://localhost/cb')
-        self.user.application_roles.add(application_role)
+        self.user.role_profiles.add(self.create_role_profile(application_role))
         on_save.sync_changes()
+        self.assertEqual(self.get_roles(), {application_role.role.name})
         self.assertEqual(self.admin.get(f'/clients/{client.uuid}')['name'], 'c')
         self.assertEqual(self.sync(self.user), [])
 
@@ -1847,7 +2068,7 @@ class KeycloakTests(TestCase):
         def scopes(kind):
             return {scope['name'] for scope in self.admin.get(f'{path}/{kind}-client-scopes')}
 
-        self.assertEqual(scopes('default'), {'basic', 'acr'})
+        self.assertEqual(scopes('default'), {'basic', 'acr', 'membership'})
         self.assertEqual(scopes('optional'), {'profile', 'offline_access', 'picture'})
 
         # a new client id and other settings don't create a second client
