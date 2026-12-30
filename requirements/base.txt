@@ -6,25 +6,25 @@
 #
 amqp==5.4.2
     # via kombu
-asgiref==3.13.0
+asgiref==3.14.0
     # via django
 billiard==4.3.2
     # via celery
-boto3==1.44.19
+boto3==1.45.10
     # via django-storages
-botocore==1.44.19
+botocore==1.45.10
     # via
     #   boto3
     #   s3transfer
 celery==5.7.0
     # via -r requirements/base.in
-certifi==2026.10.23
+certifi==2026.11.20
     # via requests
 cffi==2.1.1
     # via cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
-click==8.5.0
+click==8.5.1
     # via
     #   celery
     #   click-didyoumean
@@ -60,13 +60,13 @@ django-storages==1.14.6
     # via -r requirements/base.in
 fido2==2.3.0
     # via -r requirements/base.in
-geographiclib==2.1
+geographiclib==2.2
     # via geopy
 geopy==2.5.0
     # via -r requirements/base.in
 gunicorn==27.0.1
     # via -r requirements/base.in
-idna==3.20
+idna==3.22
     # via requests
 jmespath==1.1.0
     # via
@@ -86,11 +86,11 @@ pillow-heif==1.9.0
     # via -r requirements/base.in
 prompt-toolkit==3.0.53
     # via click-repl
-psycopg==3.3.10
+psycopg==3.3.11
     # via -r requirements/base.in
-psycopg-c==3.3.10
+psycopg-c==3.3.11
     # via psycopg
-psycopg-pool==3.3.3
+psycopg-pool==3.3.4
     # via psycopg
 pycparser==3.12
     # via cffi
@@ -108,15 +108,15 @@ python-ipware==5.0.1
     # via django-ipware
 pytz==2026.6
     # via -r requirements/base.in
-qrcode==8.2
+qrcode==8.3.1
     # via -r requirements/base.in
 requests==2.34.2
     # via -r requirements/base.in
-s3transfer==0.19.3
+s3transfer==0.19.5
     # via boto3
 six==1.17.0
     # via python-dateutil
-sorl-thumbnail==13.5.0
+sorl-thumbnail==13.5.1
     # via -r requirements/base.in
 sqlparse==0.6.1
     # via django
@@ -126,7 +126,7 @@ typing-extensions==4.16.0
     #   psycopg-pool
 tzlocal==5.4.5
     # via celery
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   botocore
     #   requests
@@ -135,7 +135,7 @@ vine==5.1.0
     #   amqp
     #   celery
     #   kombu
-wcwidth==0.9.4
+wcwidth==0.9.6
     # via prompt-toolkit
 whitenoise==6.12.0
     # via -r requirements/base.in
