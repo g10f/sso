@@ -12,6 +12,8 @@ from sso.oauth2.models import Client
 
 logger = logging.getLogger(__name__)
 
+MAX_REPORTED = 20  # problems in the mail to the admins, all of them are in the output
+
 
 class Command(BaseCommand):
     help = 'Syncs applications with their roles, role profiles, clients, centers and users to Keycloak. Can be repeated, only ' \
@@ -27,13 +29,24 @@ class Command(BaseCommand):
         admin = KeycloakAdmin()
         started_at = time.monotonic()
         self.counter = Counter()
+        self.problems = []
         try:
             self.sync_all(admin, options)
         except KeycloakNotReachable as e:
-            raise CommandError(f'The sync was stopped: {e}')
+            self.problems.append(f'The sync was stopped: {e}')
+            self.report_problems()
+            raise CommandError(self.problems[-1])
         self.stdout.write(f'{dict(self.counter)} in {time.monotonic() - started_at:.1f} s')
-        if self.counter['failed'] or self.counter['warnings']:
+        if self.problems:
+            self.report_problems()
             raise CommandError('The sync is not complete, see above.')
+
+    def report_problems(self):
+        """One error, and so one mail to the admins, for the whole run. Nobody reads the output of a regular job."""
+        lines = self.problems[:MAX_REPORTED]
+        if len(self.problems) > MAX_REPORTED:
+            lines.append(f'... and {len(self.problems) - MAX_REPORTED} more, see the output of the command')
+        logger.error('The Keycloak sync is not complete, %s problems:\n%s', len(self.problems), '\n'.join(lines))
 
     def sync_all(self, admin, options):
         max_removed = options['max_removed']
@@ -79,15 +92,21 @@ class Command(BaseCommand):
         except KeycloakNotReachable:
             raise
         except (KeycloakError, ValueError) as e:
-            self.stderr.write(f'{name}: {e}')
-            self.counter['failed'] += 1
+            self.add_failure(f'{name}: {e}')
             return
         except Exception as e:
-            logger.exception('Keycloak sync, %s failed', name)
-            self.stderr.write(f'{name}: {e.__class__.__name__}')
-            self.counter['failed'] += 1
+            # Only a warning: an error would send a mail for every object. report_problems sends one for all.
+            logger.warning('Keycloak sync, %s failed', name, exc_info=True)
+            self.add_failure(f'{name}: {e.__class__.__name__}')
             return
         for change in changes:
             self.stdout.write(f'{name}: {change}')
-        self.counter['warnings'] += sum(change.startswith('WARNING') for change in changes)
+        warnings = [f'{name}: {change}' for change in changes if change.startswith('WARNING')]
+        self.problems += warnings
+        self.counter['warnings'] += len(warnings)
         self.counter['changed' if changes else 'unchanged'] += 1
+
+    def add_failure(self, problem):
+        self.stderr.write(problem)
+        self.problems.append(problem)
+        self.counter['failed'] += 1

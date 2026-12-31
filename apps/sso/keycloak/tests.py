@@ -820,6 +820,45 @@ class OnSaveTests(TestCase):
         self.assertEqual(sync_user.call_count, 2)
 
 
+class SyncCommandReportTests(TestCase):
+    """Without Keycloak: an incomplete run is reported with one error, which is one mail to the admins"""
+
+    def run_command(self, results):
+        def sync_all(command, admin, options):
+            for number, result in enumerate(results):
+                command.run(number, Mock(side_effect=[result]))
+
+        out = StringIO()
+        with patch('sso.keycloak.management.commands.keycloak_sync.Command.sync_all', sync_all):
+            call_command('keycloak_sync', stdout=out, stderr=out)
+
+    def test_problems(self):
+        results = [KeycloakError('refused'), KeyError('x'), ['WARNING look'], ['user updated']]
+        with self.assertLogs('sso.keycloak', 'ERROR') as logs, self.assertRaises(CommandError):
+            self.run_command(results)
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        for problem in ('3 problems', '0: refused', '1: KeyError', '2: WARNING look'):
+            self.assertIn(problem, message)
+        self.assertNotIn('user updated', message)
+
+    def test_long_list_is_shortened(self):
+        with self.assertLogs('sso.keycloak', 'ERROR') as logs, self.assertRaises(CommandError):
+            self.run_command([KeycloakError('refused')] * 25)
+        self.assertIn('... and 5 more', logs.records[0].getMessage())
+
+    def test_no_problem(self):
+        with self.assertNoLogs('sso.keycloak', 'ERROR'):
+            self.run_command([['user updated'], []])
+
+    @override_settings(SSO_KEYCLOAK_URL='http://127.0.0.1:1')
+    def test_not_reachable(self):
+        with self.assertLogs('sso.keycloak', 'ERROR') as logs, self.assertRaises(CommandError):
+            call_command('keycloak_sync', stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('not reachable', logs.records[0].getMessage())
+
+
 class LogoutReceiver(ThreadingHTTPServer):
     """Keycloak can't reach the test client, so the messages to the SSO are collected here."""
     class Handler(BaseHTTPRequestHandler):

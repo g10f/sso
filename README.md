@@ -287,8 +287,19 @@ moment, its sessions and refresh tokens stay valid, and "End all sessions" helps
 | Command | Description |
 | --- | --- |
 | `keycloak_setup` | Creates a realm for tests. Its source shows which settings the SSO needs. |
-| `keycloak_sync` | Syncs everything, only differences are written. Exits with an error if anything could not be synced. Stops before it would disable or remove more than 20 objects of a kind (`--max-removed`). |
+| `keycloak_sync` | Syncs everything, only differences are written. Exits with an error and sends one mail to the admins if anything could not be synced. Stops before it would disable or remove more than 20 objects of a kind (`--max-removed`). |
 | `keycloak_import_credentials` | Way back: takes passwords and TOTP devices that were changed in Keycloak from a realm export. |
+
+When a change arrives in Keycloak:
+
+| When | What |
+| --- | --- |
+| During the request, the user waits for it | End sessions (also at the logout), reset the second factor, create a new user and send the mail to set a password. At the login: the role that demands a second factor, and the check whether the password has changed. |
+| Right after the response, with `SSO_KEYCLOAK_SYNC` | What the request has changed: users with their emails, addresses, phone numbers, attributes, roles and centers; clients, applications and role profiles; centers, regions and countries; deletions. Passwords and TOTP devices only until `SSO_KEYCLOAK_LOGIN` is enabled. |
+| With the next `keycloak_sync` | Everything else: changes by management commands and Celery tasks, more than 20 changed users in one request, a renamed role, changed permissions of a Django group, the members of a center that was activated again, and whatever failed before. |
+
+If Keycloak is not reachable, the change is saved in the SSO only and the admins get a mail. So a deactivated user can log in to the
+clients of Keycloak until the next successful `keycloak_sync`. Run it hourly, never twice at the same time, and without retries.
 
 In Keycloak an application is one client that only carries its roles, named after the title of the application (`shop`). Its
 clients for the login are separate and get readable client IDs as well, for example `shop-web`. The first sync proposes this ID
