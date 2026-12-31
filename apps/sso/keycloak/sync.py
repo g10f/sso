@@ -251,10 +251,14 @@ def client_representation(client):
     if any('*' in uri for uri in post_logout_redirect_uris):
         raise ValueError('a post logout redirect uri with * is not supported')
     is_active = client.is_active and (client.application is None or client.application.is_active)
+    # With it the account console shows the client as a link. Only for what runs in the browser: the address of the application is
+    # not the one of a phone app.
+    has_link = client.application is not None and naming.get_kind(client) in ('web', 'spa')
     representation = {
         'clientId': client.keycloak_client_id,
         'name': client.name,
         'enabled': is_active,
+        'baseUrl': client.application.url if has_link else '',
         'publicClient': not is_confidential,
         # The implicit flow is not taken over, such a client has to change to the code flow.
         'standardFlowEnabled': client.type != 'service',

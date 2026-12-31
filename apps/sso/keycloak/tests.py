@@ -459,6 +459,19 @@ class NamingTests(TestCase):
             client = Client(type=client_type, redirect_uris=redirect_uris, device_authorization_grant=device)
             self.assertEqual(naming.get_kind(client), kind, (client_type, redirect_uris))
 
+    def test_link_in_the_account_console(self):
+        shop = Application(title='Shop', url='https://shop.example.com/')
+        for link, application, client_type, redirect_uris in (
+                (shop.url, shop, 'web', 'https://shop.example.com/cb'),
+                (shop.url, shop, 'javascript', 'https://shop.example.com/cb'),
+                (shop.url, shop, 'native', 'https://shop.example.com/cb'),  # a browser app as well
+                ('', shop, 'native', 'com.example.shop:/cb'),
+                ('', shop, 'service', ''),
+                ('', Application(title='No address'), 'web', 'https://shop.example.com/cb'),
+                ('', None, 'web', 'https://shop.example.com/cb')):
+            client = Client(application=application, type=client_type, redirect_uris=redirect_uris)
+            self.assertEqual(sync.client_representation(client)['baseUrl'], link, (application, client_type, redirect_uris))
+
     def test_ids_that_are_taken(self):
         for title in ('Account', settings.SSO_KEYCLOAK_CLIENT_ID, '小店'):
             application = Application.objects.create(title=title)
@@ -2196,6 +2209,13 @@ class KeycloakTests(TestCase):
         self.assertEqual(sync_client(self.admin, client), [])
         self.assertEqual(self.admin.get(path)['clientId'], client.keycloak_client_id)
         self.assertTrue(self.admin.get(path)['publicClient'])
+
+        # the link in the account console follows the address of the application
+        for url in ('https://shop.example.com/?a=b', ''):
+            application.url = url
+            self.assertEqual(sync_client(self.admin, client), ['client updated'])
+            self.assertEqual(sync_client(self.admin, client), [])
+            self.assertEqual(self.admin.get(path).get('baseUrl') or '', url)
         client.application = None
         self.assertEqual(sync_client(self.admin, client), ['claim roles updated'])
 
