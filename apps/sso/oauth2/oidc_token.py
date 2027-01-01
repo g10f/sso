@@ -42,17 +42,10 @@ def get_token_claim_set(request, max_age=settings.SSO_ACCESS_TOKEN_AGE):
 
 
 def get_roles(user, client):
-    roles_type = client.roles_type
-    if roles_type == Client.ROLE_LIST:
-        return [role for role in user.get_roles_by_app(client.application.uuid).values_list('name', flat=True)]
-    elif roles_type == Client.ROLE_LIST_WITH_ORGANISATIONS:
-        roles = []
-        for organisation in user.organisations.all():
-            for role in user.get_roles_by_app(client.application.uuid).values_list('name', flat=True):
-                roles.append(f"{organisation.name.replace(' ', '-')}-{role}")
-        return roles
-    else:
-        return ' '.join(user.get_roles_by_app(client.application.uuid).values_list('name', flat=True))  # custom
+    roles = user.get_roles_by_app(client.application.uuid).values_list('name', flat=True)
+    if client.roles_type == Client.ROLE_LIST:
+        return list(roles)
+    return ' '.join(roles)
 
 
 def default_token_generator(request, max_age=settings.SSO_ACCESS_TOKEN_AGE):

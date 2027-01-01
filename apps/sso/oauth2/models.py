@@ -188,11 +188,9 @@ def post_logout_redirect_uris():
 
 class Client(AbstractBaseModel):
     ROLE_LIST = "list"
-    ROLE_LIST_WITH_ORGANISATIONS = "list-with-organisation"
     ROLES_CHOICES = [
         # ('default', _('List seperated by spaces')),
         (ROLE_LIST, _('List')),
-        (ROLE_LIST_WITH_ORGANISATIONS, _('List with organisations'))
     ]
     access_to_all_users_permissions = ("access_all_users", "read_user")
     name = models.CharField(_("name"), max_length=255)
@@ -234,8 +232,8 @@ class Client(AbstractBaseModel):
         help_text=_('Format of the client ID in the last request of the client. Recorded to find the clients that '
                     'are configured with the client ID with dashes.'))
     roles_type = models.CharField(_('Roles type'), max_length=255, choices=ROLES_CHOICES, blank=True,
-                                  help_text=_('Type of the roles claim in the id_token and access token. Can be a space delimited string (default), list or list with '
-                                              'organisation prefixed to the role like "organisation-role".'))
+                                  help_text=_('Type of the roles claim in the id_token and access token. Can be a space delimited string '
+                                              '(default) or a list.'))
 
     objects = ClientManager()
 

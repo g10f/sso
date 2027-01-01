@@ -1997,9 +1997,6 @@ msgstr ""
 msgid "List"
 msgstr ""
 
-msgid "List with organisations"
-msgstr ""
-
 msgid "redirect uris"
 msgstr ""
 
@@ -2073,8 +2070,7 @@ msgstr ""
 
 msgid ""
 "Type of the roles claim in the id_token and access token. Can be a space "
-"delimited string (default), list or list with organisation prefixed to the "
-"role like \"organisation-role\"."
+"delimited string (default) or a list."
 msgstr ""
 
 msgid "code"

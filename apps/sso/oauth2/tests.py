@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import importlib
 import json
 import logging
 import re
@@ -11,6 +12,7 @@ from django.core.cache import cache
 from time import sleep
 from urllib.parse import urlencode, urlsplit
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -26,6 +28,7 @@ from sso.test.client import SSOClient
 from . import crypt
 from .admin import ClientAdminForm
 from .models import Client, RefreshToken, AuthorizationCode, DeviceCode
+from .oidc_token import get_roles
 
 
 def get_query_dict(url):
@@ -1452,3 +1455,39 @@ class RefreshTokenRevocationTests(OAuth2BaseTestCase):
         response = self.token_request(self.get_refresh_token_data())
         self.assertEqual(response.status_code, 200)
         self.assertIn('refresh_token', response.json())
+
+
+class RolesTypeTests(OAuth2BaseTestCase):
+    """the type of the roles claim is configured at the client"""
+
+    def setUp(self):
+        super().setUp()
+        self.user = get_user_model().objects.get(username='GunnarScherf')
+        # a client of an application where the user has roles
+        application = self.user.application_roles.first().application
+        self.oauth2_client = Client.objects.get(uuid=self._client_id)
+        self.oauth2_client.application = application
+        self.role_names = set(self.user.get_roles_by_app(application.uuid).values_list('name', flat=True))
+        self.assertTrue(self.role_names)
+
+    def test_default_is_a_space_delimited_string(self):
+        self.oauth2_client.roles_type = ''
+        roles = get_roles(self.user, self.oauth2_client)
+        self.assertIsInstance(roles, str)
+        self.assertEqual(set(roles.split()), set(' '.join(self.role_names).split()))
+
+    def test_list(self):
+        self.oauth2_client.roles_type = Client.ROLE_LIST
+        roles = get_roles(self.user, self.oauth2_client)
+        self.assertIsInstance(roles, list)
+        self.assertEqual(set(roles), self.role_names)
+
+    def test_migration_changes_the_removed_type_to_list(self):
+        Client.objects.filter(pk=self.oauth2_client.pk).update(roles_type='list-with-organisation')
+        default_client = Client.objects.exclude(pk=self.oauth2_client.pk).filter(roles_type='').first()
+
+        migration = importlib.import_module('sso.oauth2.migrations.0010_remove_roles_with_organisations')
+        migration.change_to_list(apps, None)
+
+        self.assertEqual(Client.objects.get(pk=self.oauth2_client.pk).roles_type, Client.ROLE_LIST)
+        self.assertEqual(Client.objects.get(pk=default_client.pk).roles_type, '')
