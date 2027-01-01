@@ -10,7 +10,7 @@ from django.conf import settings
 from django.contrib.auth.models import Permission, PermissionsMixin, AbstractBaseUser, BaseUserManager
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.db.utils import IntegrityError
 from django.utils import timezone
@@ -918,3 +918,18 @@ class User(AbstractBaseUser, PermissionsMixin):
             return True
         else:
             return False
+
+    def delete_replaced_picture(self, old_picture_name):
+        """
+        Delete the file of the previous picture. Call it after the user was saved with the new picture.
+
+        The file is deleted only after the commit: if the transaction is rolled back, the database still
+        refers to the old file, and the user would be left with a picture that doesn't exist anymore.
+        """
+        if not old_picture_name or old_picture_name == self.picture.name:
+            return
+
+        storage = self.picture.storage
+        # robust: the new picture is already saved, so a storage error is only logged.
+        # cleanup_users deletes the file later, because no user refers to it.
+        transaction.on_commit(lambda: storage.delete(old_picture_name), robust=True)

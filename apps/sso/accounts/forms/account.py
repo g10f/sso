@@ -368,8 +368,7 @@ class UserSelfProfileForm(forms.Form):
         self.user.first_name = cd['first_name']
         self.user.last_name = cd['last_name']
 
-        if 'picture' in self.changed_data:
-            self.user.picture.delete(save=False)
+        old_picture_name = self.user.picture.name
         self.user.picture = cd['picture'] if cd['picture'] else None
 
         self.user.dob = cd.get('dob', None)
@@ -379,6 +378,7 @@ class UserSelfProfileForm(forms.Form):
         self.user.timezone = cd['timezone']
 
         self.user.save()
+        self.user.delete_replaced_picture(old_picture_name)
 
         if 'organisation' in cd and cd['organisation']:
             # user selected an organisation, this can only happen if the user before had
