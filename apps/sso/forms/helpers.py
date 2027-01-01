@@ -1,7 +1,6 @@
 import logging
 import re
 from base64 import b64decode
-from mimetypes import guess_extension
 
 import reversion
 
@@ -9,12 +8,14 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.base import ContentFile
+from django.forms.fields import ImageField
 from django.forms.models import inlineformset_factory
 from django.forms.utils import ErrorList as DjangoErrorList
 from django.utils.crypto import salted_hmac
 from django.utils.encoding import force_str
 from django.utils.text import get_text_list
 from django.utils.translation import gettext as _
+from sso.utils.picture import get_picture_file_extension
 
 logger = logging.getLogger(__name__)
 
@@ -31,14 +32,7 @@ def clean_base64_picture(base64_picture, max_upload_size=5242880):
         if base64_picture and content_type:
             base_content_type = content_type.split('/')[0]
             if base_content_type in ['image']:
-                # mimetypes.guess_extension return jpe which is quite uncommon for jpeg
-                if content_type == 'image/jpeg':
-                    file_ext = '.jpg'
-                else:
-                    file_ext = guess_extension(content_type)
-
-                name = "%s%s" % (salted_hmac(key_salt, image_content).hexdigest(), file_ext)
-                picture = ContentFile(b64decode(image_content), name=name)
+                picture = ContentFile(b64decode(image_content))
                 if picture.size > max_upload_size:
                     filesize = filesizeformat(max_upload_size).replace('\xa0', ' ')
                     current_filesize = filesizeformat(picture.size).replace('\xa0', ' ')
@@ -47,9 +41,20 @@ def clean_base64_picture(base64_picture, max_upload_size=5242880):
                         {'filesize': filesize,
                          'current_filesize': current_filesize})
 
+                try:
+                    file_ext = get_picture_file_extension(picture.read())
+                except ValueError as e:
+                    logger.warning('Uploaded picture refused, %s' % e)
+                    # the message of Django's ImageField, which is already translated
+                    raise ValidationError(ImageField.default_error_messages['invalid_image'], code='invalid_image')
+                picture.seek(0)
+                picture.name = "%s%s" % (salted_hmac(key_salt, image_content).hexdigest(), file_ext)
+
             else:
                 raise ValidationError(_('File type is not supported'))
         return picture
+    except ValidationError:
+        raise
     except Exception as e:
         raise ValidationError(force_str(e))
 

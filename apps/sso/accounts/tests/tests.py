@@ -1,14 +1,17 @@
 import json
 from datetime import timedelta
+from unittest import mock
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, user_logged_in
 from django.contrib.auth.models import Permission
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.urls import reverse
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils.html import escape
 from django.utils.timezone import now
-from sso.accounts.forms import ClientForm
+from sso.accounts.forms import ClientForm, UserSelfProfileForm
 from sso.accounts.models import Application, OrganisationChange
 from sso.oauth2.models import Client
 from sso.organisations.models import AdminRegion, Organisation, OrganisationCountry
@@ -257,3 +260,48 @@ class AdminMailLogLevelTests(TestCase):
         recs = [r for r in cm.records if 'unusable password' in r.getMessage()]
         self.assertTrue(recs)
         self.assertTrue(all(r.levelno < logging.ERROR for r in recs))
+
+
+class ProfilePictureTest(TestCase):
+    """the file of the old picture is deleted only after the profile with the new picture is saved"""
+    # a GIF with one pixel
+    PICTURE = 'data:image/gif;base64,R0lGODdhAQABAIAAAP///////ywAAAAAAQABAAACAkQBADs='
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username='with-picture', first_name='With', last_name='Picture')
+        self.user.picture.save('old.png', ContentFile(b'x'))
+        self.old_picture_name = self.user.picture.name
+
+    def tearDown(self):
+        for name in {self.old_picture_name, get_user_model().objects.get(pk=self.user.pk).picture.name}:
+            if name:
+                default_storage.delete(name)
+
+    def save_profile(self, **data):
+        form = UserSelfProfileForm({'first_name': 'With', 'last_name': 'Picture', **data}, instance=self.user)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+
+    def test_new_picture_replaces_the_old_one(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self.save_profile(picture=self.PICTURE)
+            self.assertTrue(default_storage.exists(self.old_picture_name))
+
+        self.assertFalse(default_storage.exists(self.old_picture_name))
+        self.user.refresh_from_db()
+        self.assertTrue(default_storage.exists(self.user.picture.name))
+
+    def test_unchanged_picture_is_kept(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self.save_profile(picture='')
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.picture.name, self.old_picture_name)
+        self.assertTrue(default_storage.exists(self.old_picture_name))
+
+    def test_old_picture_is_kept_if_saving_fails(self):
+        with mock.patch.object(get_user_model(), 'save', side_effect=OSError('storage not available')):
+            with self.captureOnCommitCallbacks(execute=True), self.assertRaises(OSError):
+                self.save_profile(picture=self.PICTURE)
+
+        self.assertTrue(default_storage.exists(self.old_picture_name))

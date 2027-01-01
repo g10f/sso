@@ -1,7 +1,5 @@
 import logging
-from io import BytesIO
 
-from PIL import Image
 from django.conf import settings
 from sorl.thumbnail import get_thumbnail
 
@@ -16,42 +14,10 @@ from sso.api.decorators import catch_errors
 from sso.api.decorators import condition
 from sso.api.views.generic import JsonDetailView
 from sso.api.views.users_v2 import read_permission
+from sso.utils.picture import get_picture_file_extension
 from sso.utils.url import absolute_url, get_base_url
 
 logger = logging.getLogger(__name__)
-
-
-# the picture formats the API accepts, with the file extension they are stored with
-# MPO is what Pillow calls a JPEG file with more than one picture in it, as some smartphone cameras write them
-PICTURE_FILE_EXTENSIONS = {'JPEG': '.jpg', 'MPO': '.jpg', 'PNG': '.png', 'GIF': '.gif', 'WEBP': '.webp'}
-# A small file can declare a huge picture, which needs width * height * 3 bytes of memory when the thumbnails
-# are made. 25 million pixels are enough for the photo of a 24 megapixel camera and need about 75 MB.
-MAX_PICTURE_PIXELS = 25_000_000
-
-
-def get_picture_file_extension(content):
-    """
-    The file extension for an uploaded picture, taken from the format Pillow finds in the content.
-
-    The Content-Type header of the request is not used for it: with "image/svg+xml" any content was
-    stored as .svg, and an SVG file can contain scripts that run when the file is opened in a browser.
-    """
-    try:
-        with Image.open(BytesIO(content)) as image:
-            image_format = image.format
-            width, height = image.size
-            image.verify()
-    except Exception as e:
-        # Pillow raises different exception types for content that is no image or a broken one
-        raise ValueError("the content is not a valid image: %s" % e)
-
-    if image_format not in PICTURE_FILE_EXTENSIONS:
-        raise ValueError("unsupported image format %s. Supported formats are %s."
-                         % (image_format, ', '.join(PICTURE_FILE_EXTENSIONS)))
-    if width * height > MAX_PICTURE_PIXELS:
-        raise ValueError("the image has %d x %d pixels, the maximum is %d pixels in total."
-                         % (width, height, MAX_PICTURE_PIXELS))
-    return PICTURE_FILE_EXTENSIONS[image_format]
 
 
 def get_last_modified_and_etag(request, uuid):
@@ -157,10 +123,10 @@ class UserPictureDetailView(JsonDetailView):
         image_file_name = "%s%s" % (
             get_random_string(7, allowed_chars='abcdefghijklmnopqrstuvwxyz0123456789'), file_ext)
 
-        # update the database at the end
-        self.object.picture.delete(save=False)
+        old_picture_name = self.object.picture.name
         self.object.picture.save(image_file_name, ContentFile(request.body), save=False)
         self.object.save(update_fields=['last_modified', 'picture'])
+        self.object.delete_replaced_picture(old_picture_name)
 
         context = self.get_context_data(object=self.object)
         response = self.render_to_response(context, status=201)

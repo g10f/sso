@@ -1,5 +1,8 @@
 import re
+from base64 import b64encode
+from io import BytesIO
 
+from PIL import Image
 from django import forms
 from django.contrib import messages
 from django.contrib.messages.storage.base import Message
@@ -7,6 +10,7 @@ from django.template.loader import render_to_string
 from django.test import SimpleTestCase
 
 from . import bootstrap
+from .fields import Base64ImageField
 
 
 class BootstrapTestForm(forms.Form):
@@ -62,3 +66,32 @@ class BootstrapBoundFieldTest(SimpleTestCase):
 class MessageTagsTest(SimpleTestCase):
     def test_error_message_gets_the_bootstrap_tag_danger(self):
         self.assertEqual(Message(messages.ERROR, 'x').tags, 'danger')
+
+
+class Base64ImageFieldTest(SimpleTestCase):
+    """the picture field of the user forms gets the picture as a data URL from the cropper in the browser"""
+
+    def image_content(self, image_format):
+        content = BytesIO()
+        # a gradient, because a picture in one color is too small to be cut off in its pixel data
+        Image.radial_gradient('L').convert('RGB').save(content, format=image_format)
+        return content.getvalue()
+
+    def data_url(self, content, content_type='image/jpeg'):
+        return 'data:%s;base64,%s' % (content_type, b64encode(content).decode())
+
+    def test_complete_picture(self):
+        content = self.image_content('JPEG')
+        picture = Base64ImageField().clean(self.data_url(content))
+        self.assertTrue(picture.name.endswith('.jpg'), picture.name)
+        self.assertEqual(picture.read(), content)
+
+    def test_extension_is_independent_of_the_declared_content_type(self):
+        picture = Base64ImageField().clean(self.data_url(self.image_content('PNG'), content_type='image/jpeg'))
+        self.assertTrue(picture.name.endswith('.png'), picture.name)
+
+    def test_refused_content(self):
+        for content in [b'no image', self.image_content('JPEG')[:-1000]]:
+            with self.assertRaises(forms.ValidationError) as context:
+                Base64ImageField().clean(self.data_url(content))
+            self.assertEqual(context.exception.messages, [str(forms.ImageField.default_error_messages['invalid_image'])])
