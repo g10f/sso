@@ -189,11 +189,9 @@ def post_logout_redirect_uris():
 
 class Client(AbstractBaseModel):
     ROLE_LIST = "list"
-    ROLE_LIST_WITH_ORGANISATIONS = "list-with-organisation"
     ROLES_CHOICES = [
         # ('default', _('List seperated by spaces')),
         (ROLE_LIST, _('List')),
-        (ROLE_LIST_WITH_ORGANISATIONS, _('List with organisations'))
     ]
 
     class UserAccess(models.TextChoices):
@@ -251,8 +249,8 @@ class Client(AbstractBaseModel):
         help_text=_('Client ID of the application when it logs in at Keycloak. Without a value the first sync proposes one. '
                     'Do not change it any more when the application has moved to Keycloak.'))
     roles_type = models.CharField(_('Roles type'), max_length=255, choices=ROLES_CHOICES, blank=True,
-                                  help_text=_('Type of the roles claim in the id_token and access token. Can be a space delimited string (default), list or list with '
-                                              'organisation prefixed to the role like "organisation-role".'))
+                                  help_text=_('Type of the roles claim in the id_token and access token. Can be a space delimited string '
+                                              '(default) or a list.'))
 
     objects = ClientManager()
 

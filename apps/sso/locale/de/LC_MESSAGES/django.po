@@ -2152,9 +2152,6 @@ msgstr "andere"
 msgid "List"
 msgstr "Liste"
 
-msgid "List with organisations"
-msgstr "Liste mit Organisationen"
-
 msgid "redirect uris"
 msgstr "Weiterleitungs-URIs"
 
@@ -2240,13 +2237,11 @@ msgstr "Rollen Typ"
 
 msgid ""
 "Type of the roles claim in the id_token and access token. Can be a space "
-"delimited string (default), list or list with organisation prefixed to the "
-"role like \"organisation-role\"."
+"delimited string (default) or a list."
 msgstr ""
 "Geben Sie an wie die Rollen im id_token und Zugriffstoken übertragen werden. "
-"Kann eine durch Leerzeichen getrennte Zeichenfolge (Standard), eine Liste "
-"oder eine Liste mit einer der Rolle vorangestellten Organisation sein, z. B. "
-"\"Organisation-Rolle\"."
+"Kann eine durch Leerzeichen getrennte Zeichenfolge (Standard) oder eine Liste "
+"sein."
 
 msgid "code"
 msgstr "Code"
